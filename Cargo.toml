@@ -1,0 +1,16 @@
+[package]
+name = "stratats"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "stratats"
+path = "src/main.rs"
+
+[[bench]]
+name = "hotspots"
+harness = false
