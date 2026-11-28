@@ -18,7 +18,7 @@ use crate::{
         PreparedMaintenance,
     },
     series::Catalog,
-    Config, Error, Input, Result, Span,
+    Config, Error, Input, Result, SeriesId, Span,
 };
 
 pub struct Engine {
@@ -56,6 +56,18 @@ pub struct Snapshot {
 pub struct AppendReceipt {
     pub sequence: u64,
     pub samples: usize,
+    pub new_series: Vec<crate::Series>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackfillReceipt {
+    /// Sequence of the batch carrying the fills, or `None` when every input
+    /// position was already occupied and nothing was appended.
+    pub sequence: Option<u64>,
+    /// Samples written into positions that had no winning sample.
+    pub filled: usize,
+    /// Input rows skipped because a winning sample already existed.
+    pub skipped: usize,
     pub new_series: Vec<crate::Series>,
 }
 
@@ -197,6 +209,117 @@ impl Engine {
         apply_batch(Arc::make_mut(catalog), Arc::make_mut(head), batch, floor);
         state.sequence = sequence;
         Ok(receipt)
+    }
+
+    /// Imports measurements recovered from an old site without disturbing
+    /// existing values. The whole input is validated with the same rules as
+    /// an online append, so a batch holding any sample older than the raw
+    /// retention frontier is rejected wholesale. Each position that already
+    /// has a winning sample in the head or an active raw block is skipped and
+    /// preserved; only empty positions are written, as one ordinary WAL
+    /// batch, so interleaved online writes keep winning the final view. A
+    /// batch whose positions are all occupied writes nothing and consumes no
+    /// batch sequence, which keeps a repeated backfill idempotent.
+    pub fn backfill_batch(&self, inputs: Vec<Input>) -> Result<BackfillReceipt> {
+        let mut state = self.available()?;
+        let config = state.view.config;
+        let floor = state.view.state.raw_floor;
+        let limits = (config.max_batch, config.max_series);
+        Batch::check(&inputs, floor, limits)?;
+        let (ids, _) = state
+            .catalog
+            .resolve_or_allocate(inputs.iter().map(|input| input.series.clone()), limits.1)?;
+        let wanted: BTreeSet<(SeriesId, i64)> = ids
+            .iter()
+            .copied()
+            .zip(inputs.iter().map(|input| input.time))
+            .collect();
+        let occupied = self.occupied(&state, &wanted)?;
+
+        let mut fills = Vec::new();
+        let mut skipped = 0;
+        for (id, input) in ids.into_iter().zip(inputs) {
+            if occupied.contains(&(id, input.time)) {
+                skipped += 1;
+            } else {
+                fills.push(input);
+            }
+        }
+        if fills.is_empty() {
+            return Ok(BackfillReceipt {
+                sequence: None,
+                filled: 0,
+                skipped,
+                new_series: Vec::new(),
+            });
+        }
+        let sequence = state
+            .sequence
+            .checked_add(1)
+            .ok_or(Error::Limit("batch sequence"))?;
+        let batch = Batch::new(sequence, fills, &state.catalog, floor, limits)?;
+        let receipt = BackfillReceipt {
+            sequence: Some(sequence),
+            filled: batch.samples.len(),
+            skipped,
+            new_series: batch.catalog.clone(),
+        };
+        if let Err(error) = self.journal.append(&batch) {
+            if matches!(error, Error::Io { .. }) {
+                state.poisoned = true;
+            }
+            return Err(error);
+        }
+        if let Err(error) = self.hit(FaultPoint::AfterWalSync) {
+            state.poisoned = true;
+            return Err(error);
+        }
+        let State { catalog, head, .. } = &mut *state;
+        apply_batch(Arc::make_mut(catalog), Arc::make_mut(head), batch, floor);
+        state.sequence = sequence;
+        Ok(receipt)
+    }
+
+    /// Finds which of the wanted `(series, millisecond)` positions already
+    /// have a sample in the head or in an active raw block.
+    fn occupied(
+        &self,
+        state: &State,
+        wanted: &BTreeSet<(SeriesId, i64)>,
+    ) -> Result<BTreeSet<(SeriesId, i64)>> {
+        let mut occupied = BTreeSet::new();
+        for &(series, time) in wanted {
+            if state.head.contains(series, time) {
+                occupied.insert((series, time));
+            }
+        }
+        if occupied.len() == wanted.len() {
+            return Ok(occupied);
+        }
+        let (mut start, mut end) = (i64::MAX, i64::MIN);
+        for &(_, time) in wanted {
+            start = start.min(time);
+            end = end.max(time + 1);
+        }
+        let span = Span::new(start, end)?;
+        for block in state
+            .view
+            .state
+            .active
+            .iter()
+            .filter(|block| block.kind == Kind::Raw && block.span.overlaps(span))
+        {
+            self.files.walk_raw(block, |sample| {
+                if wanted.contains(&sample.key()) {
+                    occupied.insert(sample.key());
+                }
+                Ok(())
+            })?;
+            if occupied.len() == wanted.len() {
+                break;
+            }
+        }
+        Ok(occupied)
     }
 
     pub fn pin_view(&self) -> Result<Snapshot> {

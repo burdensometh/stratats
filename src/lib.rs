@@ -12,7 +12,7 @@ pub mod retention;
 pub mod series;
 
 pub use config::{Config, Policy};
-pub use engine::{AppendReceipt, Engine, FlushPlan, FlushReceipt, Inspect, Snapshot};
+pub use engine::{AppendReceipt, BackfillReceipt, Engine, FlushPlan, FlushReceipt, Inspect, Snapshot};
 pub use error::{Error, Result};
 pub use ingest::{Input, Sample, Stamp};
 pub use manifest::{Clock, FaultInjector, FaultPoint, SystemClock};

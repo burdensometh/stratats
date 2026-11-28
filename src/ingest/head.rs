@@ -29,6 +29,10 @@ impl Head {
             .map(|(_, sample)| *sample)
     }
 
+    pub fn contains(&self, series: SeriesId, time: i64) -> bool {
+        self.rows.contains_key(&(series, time))
+    }
+
     pub fn all(&self) -> impl Iterator<Item = Sample> + '_ {
         self.rows.values().copied()
     }

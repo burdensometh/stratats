@@ -12,6 +12,7 @@ use stratats::{Config, Engine, Error, Predicate, QueryOptions, Result, Span};
 const HELP: &str = "StrataTS\n\
   stratats init STORE [CONFIG]\n\
   stratats append STORE BATCH-TSV|-\n\
+  stratats backfill STORE BATCH-TSV|-\n\
   stratats flush STORE\n\
   stratats query STORE raw|window|explain START END [metric=NAME] [k=VALUE|k!=VALUE|exists:k|missing:k ...]\n\
   stratats plan STORE NOW\n\
@@ -35,16 +36,12 @@ pub fn run(args: Vec<String>) -> Result<()> {
             output::inspect(&engine.inspect_view()?);
         }
         ["append", path, source] => {
-            let input: Box<dyn Read> = if *source == "-" {
-                Box::new(io::stdin().lock())
-            } else {
-                Box::new(
-                    File::open(source)
-                        .map_err(|error| invalid(format!("cannot open batch {source}: {error}")))?,
-                )
-            };
             let engine = Engine::open(path)?;
-            output::appended(&engine.append_batch(read_batch(input)?)?);
+            output::appended(&engine.append_batch(read_batch(batch_source(source)?)?)?);
+        }
+        ["backfill", path, source] => {
+            let engine = Engine::open(path)?;
+            output::backfilled(&engine.backfill_batch(read_batch(batch_source(source)?)?)?);
         }
         ["flush", path] => output::flushed(&Engine::open(path)?.flush()?),
         ["query", path, mode, start, end, selectors @ ..] => {
@@ -87,6 +84,16 @@ pub fn run(args: Vec<String>) -> Result<()> {
         _ => return Err(invalid(format!("invalid command\n{HELP}"))),
     }
     Ok(())
+}
+
+fn batch_source(source: &str) -> Result<Box<dyn Read>> {
+    if source == "-" {
+        Ok(Box::new(io::stdin().lock()))
+    } else {
+        Ok(Box::new(File::open(source).map_err(|error| {
+            invalid(format!("cannot open batch {source}: {error}"))
+        })?))
+    }
 }
 
 fn select(filters: &[&str]) -> Result<QueryOptions> {

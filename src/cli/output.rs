@@ -3,8 +3,8 @@ use stratats::{
     manifest::StorageAudit,
     query::ReadEvidence,
     retention::DurableMaintenance,
-    AppendReceipt, Decision, FlushReceipt, Inspect, MaintenancePlan, MaintenanceReceipt, QueryPlan,
-    RawResult, Series, WindowResult,
+    AppendReceipt, BackfillReceipt, Decision, FlushReceipt, Inspect, MaintenancePlan,
+    MaintenanceReceipt, QueryPlan, RawResult, Series, WindowResult,
 };
 
 pub fn appended(receipt: &AppendReceipt) {
@@ -12,6 +12,17 @@ pub fn appended(receipt: &AppendReceipt) {
         "appended seq={} samples={} new_series={}",
         receipt.sequence,
         receipt.samples,
+        receipt.new_series.len()
+    );
+    series(&receipt.new_series);
+}
+
+pub fn backfilled(receipt: &BackfillReceipt) {
+    println!(
+        "backfilled seq={} filled={} skipped={} new_series={}",
+        optional(receipt.sequence),
+        receipt.filled,
+        receipt.skipped,
         receipt.new_series.len()
     );
     series(&receipt.new_series);

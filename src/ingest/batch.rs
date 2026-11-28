@@ -84,18 +84,7 @@ impl Batch {
         floor: i64,
         limits: (usize, usize),
     ) -> Result<Self> {
-        if inputs.is_empty() || inputs.len() > limits.0 {
-            return Err(Error::Limit("batch samples"));
-        }
-        for input in &inputs {
-            sample_time(input.time)?;
-            if input.time < floor {
-                return Err(Error::TooLate {
-                    time: input.time,
-                    floor,
-                });
-            }
-        }
+        Self::check(&inputs, floor, limits)?;
         let (ids, additions) = catalog
             .resolve_or_allocate(inputs.iter().map(|input| input.series.clone()), limits.1)?;
         let samples = ids
@@ -117,6 +106,24 @@ impl Batch {
             catalog: additions,
             samples,
         })
+    }
+
+    /// Validates a whole input batch against the append rules. Any violation
+    /// rejects the entire batch before anything is resolved or written.
+    pub fn check(inputs: &[Input], floor: i64, limits: (usize, usize)) -> Result<()> {
+        if inputs.is_empty() || inputs.len() > limits.0 {
+            return Err(Error::Limit("batch samples"));
+        }
+        for input in inputs {
+            sample_time(input.time)?;
+            if input.time < floor {
+                return Err(Error::TooLate {
+                    time: input.time,
+                    floor,
+                });
+            }
+        }
+        Ok(())
     }
 
     pub fn encode(&self) -> Result<Vec<u8>> {
