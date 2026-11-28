@@ -160,6 +160,7 @@ pub fn inspect(result: &Inspect) {
     inventory("orphaned", &result.orphaned);
     inventory("reclaimable", &result.reclaimable);
     println!("pinned {:?}", result.pinned_old_generations);
+    println!("page_sessions {}", result.page_sessions);
     println!("prior_manifests {}", result.prior_manifest_count);
     for item in &result.staged {
         println!(

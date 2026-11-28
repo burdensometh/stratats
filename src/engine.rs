@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     path::Path,
     sync::{Arc, Mutex, MutexGuard, Weak},
@@ -12,7 +12,10 @@ use crate::{
         self, Artifact, Clock, FaultInjector, FaultPoint, NoFault, RetentionView, StorageAudit,
         Store, SystemClock, View,
     },
-    query::{self, QueryOptions, QueryPlan, RawResult, WindowResult},
+    query::{
+        self, PageSession, PageToken, Paging, QueryOptions, QueryPlan, RawResult, WindowPage,
+        WindowResult,
+    },
     retention::{
         self, Decision, DurableMaintenance, MaintenancePlan, MaintenanceReceipt,
         PreparedMaintenance,
@@ -36,6 +39,8 @@ struct State {
     head: Arc<Head>,
     sequence: u64,
     pinned: Vec<Weak<View>>,
+    sessions: BTreeMap<u64, PageSession>,
+    next_session: u64,
     truncated_wal: bool,
     replayed_batches: usize,
     last_maintenance: Option<Decision>,
@@ -91,6 +96,7 @@ pub struct Inspect {
     pub replayed_batches: usize,
     pub removed_torn_wal_tail: bool,
     pub pinned_old_generations: Vec<u64>,
+    pub page_sessions: usize,
     pub retired: Vec<(Kind, BlockId)>,
     pub orphaned: Vec<(Kind, BlockId)>,
     pub reclaimable: Vec<(Kind, BlockId)>,
@@ -221,6 +227,69 @@ impl Engine {
 
     pub fn explain_window(&self, span: Span, options: &QueryOptions) -> Result<QueryPlan> {
         self.pin_view()?.explain_window(span, options)
+    }
+
+    // Opens a resumable window read over one pinned view and returns its first
+    // page. Pages walk series IDs and, inside each series, bucket starts in
+    // ascending order. Every issued token replays its identical page until the
+    // session TTL elapses, even if newer writes or retention generations are
+    // published meanwhile; the pinned view keeps its blocks from collection.
+    pub fn start_window_pages(
+        &self,
+        span: Span,
+        options: &QueryOptions,
+        paging: Paging,
+    ) -> Result<WindowPage> {
+        paging.validate()?;
+        let snapshot = self.pin_view()?;
+        if paging.page_size > snapshot.view.config.max_result {
+            return Err(Error::Limit("page size"));
+        }
+        let plan = snapshot.explain_window(span, options)?;
+        let expires_at = self
+            .clock
+            .now_ms()
+            .checked_add(paging.ttl_ms)
+            .ok_or(Error::Limit("page token lifetime"))?;
+        let mut state = self.available()?;
+        let id = state.next_session;
+        state.next_session = state
+            .next_session
+            .checked_add(1)
+            .ok_or(Error::Limit("page sessions"))?;
+        let session = PageSession::new(id, snapshot, plan, paging.page_size, expires_at);
+        let first = session.page(0)?;
+        state.sessions.insert(id, session);
+        Ok(first)
+    }
+
+    pub fn window_page(&self, token: &PageToken) -> Result<WindowPage> {
+        let state = self.available()?;
+        let session = state
+            .sessions
+            .get(&token.session)
+            .ok_or_else(|| Error::Invalid("unknown or expired page token".to_owned()))?;
+        if session.snapshot.view.state.generation != token.view_gen
+            || token.page >= session.pages
+        {
+            return Err(Error::Invalid(
+                "page token does not match the live session".to_owned(),
+            ));
+        }
+        session.page(token.page)
+    }
+
+    pub fn release_window_pages(&self, token: &PageToken) -> Result<()> {
+        let mut state = self.available()?;
+        let live = state
+            .sessions
+            .get(&token.session)
+            .is_some_and(|session| session.snapshot.view.state.generation == token.view_gen);
+        if !live {
+            return Err(Error::Invalid("unknown or expired page token".to_owned()));
+        }
+        state.sessions.remove(&token.session);
+        Ok(())
     }
 
     pub fn freeze_prefix(&self) -> Result<FlushPlan> {
@@ -442,6 +511,7 @@ impl Engine {
             replayed_batches: state.replayed_batches,
             removed_torn_wal_tail: state.truncated_wal,
             pinned_old_generations: pins,
+            page_sessions: state.sessions.len(),
             retired,
             orphaned,
             reclaimable,
@@ -485,12 +555,13 @@ impl Engine {
     }
 
     fn available(&self) -> Result<MutexGuard<'_, State>> {
-        let guard = self.state.lock().map_err(|_| Error::Unavailable)?;
+        let mut guard = self.state.lock().map_err(|_| Error::Unavailable)?;
         if guard.poisoned {
-            Err(Error::Unavailable)
-        } else {
-            Ok(guard)
+            return Err(Error::Unavailable);
         }
+        let now = self.clock.now_ms();
+        guard.sessions.retain(|_, session| session.expires_at > now);
+        Ok(guard)
     }
 
     fn new(
@@ -548,6 +619,8 @@ impl State {
             head: Arc::new(head),
             sequence,
             pinned: Vec::new(),
+            sessions: BTreeMap::new(),
+            next_session: 1,
             truncated_wal,
             replayed_batches,
             last_maintenance: None,
