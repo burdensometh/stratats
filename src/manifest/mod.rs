@@ -7,10 +7,10 @@ mod view;
 
 pub use control::{Clock, FaultInjector, FaultPoint, NoFault, SystemClock};
 pub(crate) use store::Store;
-pub use view::RetentionView;
 pub(crate) use view::View;
+pub use view::{CatalogFormat, RetentionView};
 
-pub(crate) use artifacts::{classify as inventory_artifacts, sweep as sweep_artifact};
+pub(crate) use artifacts::{classify_with as inventory_artifacts, sweep as sweep_artifact};
 pub use artifacts::{Artifact, ArtifactKind};
 pub(crate) use audit::validate_live;
 pub use audit::{CoverageProof, StorageAudit, TierAudit};

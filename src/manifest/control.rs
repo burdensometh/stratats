@@ -22,6 +22,7 @@ impl Clock for SystemClock {
 pub enum FaultPoint {
     AfterWalSync,
     AfterBlockSync,
+    AfterCatalogPrepare,
     BeforeCurrent,
     AfterCurrent,
     BeforeWalTrim,
@@ -33,6 +34,7 @@ impl FaultPoint {
         match self {
             Self::AfterWalSync => "after_wal_sync",
             Self::AfterBlockSync => "after_block_sync",
+            Self::AfterCatalogPrepare => "after_catalog_prepare",
             Self::BeforeCurrent => "before_current",
             Self::AfterCurrent => "after_current",
             Self::BeforeWalTrim => "before_wal_trim",

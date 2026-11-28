@@ -18,6 +18,7 @@ const HELP: &str = "StrataTS\n\
   stratats tick STORE [NOW]\n\
   stratats inspect STORE\n\
   stratats audit STORE\n\
+  stratats upgrade STORE [--prepare-only]\n\
   stratats collect STORE\n\
   stratats demo NEW-STORE\n";
 
@@ -71,6 +72,15 @@ pub fn run(args: Vec<String>) -> Result<()> {
         }
         ["inspect", path] => output::inspect(&Engine::open(path)?.inspect_view()?),
         ["audit", path] => output::audit(&Engine::open(path)?.audit_storage()?),
+        ["upgrade", path] => {
+            let engine = Engine::open(path)?;
+            output::upgraded(&engine.upgrade_catalog()?);
+        }
+        ["upgrade", path, "--prepare-only"] => {
+            let engine = Engine::open(path)?;
+            let plan = engine.prepare_upgrade()?;
+            output::prepared(&plan);
+        }
         ["collect", path] => {
             let engine = Engine::open(path)?;
             println!("collected blocks={:?}", engine.collect()?);

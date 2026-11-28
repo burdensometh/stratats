@@ -9,15 +9,15 @@ use crate::{
     blocks::{BlockFiles, BlockId, Kind},
     ingest::{Batch, Head, Journal, WAL_FILE},
     manifest::{
-        self, Artifact, Clock, FaultInjector, FaultPoint, NoFault, RetentionView, StorageAudit,
-        Store, SystemClock, View,
+        self, Artifact, CatalogFormat, Clock, FaultInjector, FaultPoint, NoFault, RetentionView,
+        StorageAudit, Store, SystemClock, View,
     },
     query::{self, QueryOptions, QueryPlan, RawResult, WindowResult},
     retention::{
         self, Decision, DurableMaintenance, MaintenancePlan, MaintenanceReceipt,
         PreparedMaintenance,
     },
-    series::Catalog,
+    series::{Catalog, DictionaryStats},
     Config, Error, Input, Result, Span,
 };
 
@@ -80,9 +80,47 @@ pub struct FlushReceipt {
     pub rows: usize,
 }
 
+/// A staged, not-yet-published dictionary catalog. The engine keeps serving the
+/// previous published generation until `publish_upgrade` installs it.
+pub struct UpgradePlan {
+    snapshot: Snapshot,
+    staged_generation: u64,
+    dictionary: DictionaryStats,
+}
+
+impl UpgradePlan {
+    /// The generation the staged manifest would publish as.
+    pub fn staged_generation(&self) -> u64 {
+        self.staged_generation
+    }
+    /// The published generation the plan was frozen against.
+    pub fn source_generation(&self) -> u64 {
+        self.snapshot.view.state.generation
+    }
+    pub fn source_format(&self) -> CatalogFormat {
+        self.snapshot.view.catalog_format
+    }
+    pub fn dictionary(&self) -> DictionaryStats {
+        self.dictionary
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpgradeReceipt {
+    pub generation: u64,
+    pub previous_generation: u64,
+    pub previous_format: CatalogFormat,
+    pub format: CatalogFormat,
+    pub series: usize,
+    pub dictionary: DictionaryStats,
+    pub covered_sequence: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Inspect {
     pub view: RetentionView,
+    pub catalog_format: CatalogFormat,
+    pub dictionary: DictionaryStats,
     pub head_rows: usize,
     pub visible_sequence: u64,
     pub known_series: usize,
@@ -362,6 +400,77 @@ impl Engine {
         self.inspect_locked(&mut state)
     }
 
+    /// Stage a v2 dictionary manifest for the next generation. CURRENT is not
+    /// touched; the previous published generation stays readable and any crash
+    /// here leaves only an unpublished candidate.
+    pub fn prepare_upgrade(&self) -> Result<UpgradePlan> {
+        let snapshot = self.pin_view()?;
+        let state = self.available()?;
+        if !Arc::ptr_eq(&state.view, &snapshot.view) {
+            return Err(Error::StalePlan);
+        }
+        if state.view.catalog_format == CatalogFormat::Dictionary {
+            return Err(Error::Invalid(
+                "the series catalog is already dictionary encoded".to_owned(),
+            ));
+        }
+        // Only the durable catalog is upgraded. Series that exist solely in the
+        // WAL suffix stay in the WAL and replay after the new manifest is
+        // published, so their IDs remain stable and cannot be reused.
+        let dictionary = snapshot.view.catalog.dictionary_stats();
+        let mut staged = snapshot.view.next()?;
+        staged.catalog_format = CatalogFormat::Dictionary;
+        self.store.save_candidate(&staged)?;
+        self.hit(FaultPoint::AfterCatalogPrepare)?;
+        Ok(UpgradePlan {
+            staged_generation: staged.state.generation,
+            dictionary,
+            snapshot,
+        })
+    }
+
+    /// Publish the manifest staged by `prepare_upgrade`. The publication
+    /// carries the durable catalog from the frozen snapshot, so series declared
+    /// in the WAL while the plan was pending are preserved in the suffix and
+    /// replay with their IDs intact.
+    pub fn publish_upgrade(&self, plan: UpgradePlan) -> Result<UpgradeReceipt> {
+        let UpgradePlan {
+            snapshot,
+            staged_generation,
+            dictionary,
+        } = plan;
+        let mut state = self.available()?;
+        if !Arc::ptr_eq(&state.view, &snapshot.view) {
+            return Err(Error::StalePlan);
+        }
+        let previous_generation = state.view.state.generation;
+        if previous_generation.checked_add(1) != Some(staged_generation) {
+            return Err(Error::StalePlan);
+        }
+        let mut candidate = state.view.next()?;
+        // The catalog is unchanged, so carry the durable one forward verbatim.
+        // The in-memory live catalog (durable + WAL suffix) still governs
+        // appends and queries; the replay after reopen reconstructs it.
+        candidate.catalog = state.view.catalog.clone();
+        candidate.catalog_format = CatalogFormat::Dictionary;
+        self.publish(&mut state, candidate)?;
+        let receipt_generation = state.view.state.generation;
+        Ok(UpgradeReceipt {
+            generation: receipt_generation,
+            previous_generation,
+            previous_format: snapshot.view.catalog_format,
+            format: CatalogFormat::Dictionary,
+            series: state.view.catalog.len(),
+            dictionary,
+            covered_sequence: state.view.state.covered_sequence,
+        })
+    }
+
+    /// Stage and publish a dictionary catalog in one call.
+    pub fn upgrade_catalog(&self) -> Result<UpgradeReceipt> {
+        self.publish_upgrade(self.prepare_upgrade()?)
+    }
+
     pub fn collect(&self) -> Result<Vec<BlockId>> {
         let mut state = self.available()?;
         let inspection = self.inspect_locked(&mut state)?;
@@ -380,14 +489,29 @@ impl Engine {
         manifest::validate_live(&self.store, &state.view, &state.catalog, state.sequence)
     }
 
+    /// Remove a manifest staged by `prepare_upgrade` that was never published.
+    pub fn abandon_upgrade(&self) -> Result<bool> {
+        let state = self.available()?;
+        self.store.discard_prepared(&state.view)
+    }
+
     pub fn collect_artifacts(&self) -> Result<Vec<Artifact>> {
         let state = self.available()?;
         let generation = state.view.state.generation;
-        let inventory = manifest::inventory_artifacts(&self.store.dir, generation)?;
+        let inventory = manifest::inventory_artifacts(
+            &self.store.dir,
+            generation,
+            Some(state.view.catalog_format),
+        )?;
         let mut removed = Vec::new();
         for item in inventory.reclaimable {
             self.hit(FaultPoint::BeforeUnlink)?;
-            if manifest::sweep_artifact(&self.store.dir, &item, generation)? {
+            if manifest::sweep_artifact(
+                &self.store.dir,
+                &item,
+                generation,
+                Some(state.view.catalog_format),
+            )? {
                 removed.push(item);
             }
         }
@@ -430,10 +554,15 @@ impl Engine {
                 reclaimable.push((kind, id));
             }
         }
-        let artifacts =
-            manifest::inventory_artifacts(&self.store.dir, state.view.state.generation)?;
+        let artifacts = manifest::inventory_artifacts(
+            &self.store.dir,
+            state.view.state.generation,
+            Some(state.view.catalog_format),
+        )?;
         Ok(Inspect {
             view: state.view.state.clone(),
+            catalog_format: state.view.catalog_format,
+            dictionary: state.view.catalog.dictionary_stats(),
             head_rows: state.head.all().count(),
             visible_sequence: state.sequence,
             known_series: state.catalog.len(),
@@ -461,6 +590,12 @@ impl Engine {
     fn publish(&self, state: &mut State, candidate: View) -> Result<()> {
         manifest::validate_publication(&state.view, &candidate, state.sequence)?;
         self.store.save_candidate(&candidate)?;
+        // Remove any manifest in the other encoding for this generation before
+        // CURRENT names it. This keeps the invariant "one manifest per
+        // published generation" true at every crash point: a crash before
+        // CURRENT moves leaves only an unpublished candidate, never two live
+        // manifests.
+        self.store.discard_stale_candidates(&candidate)?;
         self.hit(FaultPoint::BeforeCurrent)?;
         if let Err(error) = self
             .store

@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use super::View;
+use super::{CatalogFormat, View};
 use crate::{
     blocks::{BlockFiles, Kind},
     series::Catalog,
@@ -70,9 +70,14 @@ impl Store {
     }
 
     pub fn save_candidate(&self, view: &View) -> Result<()> {
-        let name = manifest_name(view.state.generation);
+        let name = manifest_name(view.state.generation, view.catalog_format);
         view.validate(&name)?;
-        wire::install(&self.dir, &name, ".manifest.install", &view.encode()?)
+        wire::install(
+            &self.dir,
+            &name,
+            ".manifest.install",
+            &view.encode_as(view.catalog_format)?,
+        )
     }
 
     pub fn publish_current(&self, view: &View) -> Result<()> {
@@ -90,10 +95,15 @@ impl Store {
         let store = current.u64()?;
         let generation = current.u64()?;
         current.end()?;
-        let name = manifest_name(generation);
+        let (name, format) = self
+            .published_manifest(generation)?
+            .ok_or_else(|| Error::corrupt(CURRENT, 0, "CURRENT names a missing manifest"))?;
         let data = wire::bounded_read(&self.dir.join(&name), MAX_FILE)?;
         let view = View::decode(&name, &data)?;
-        if view.store != store || view.state.generation != generation {
+        if view.store != store
+            || view.state.generation != generation
+            || view.catalog_format != format
+        {
             return Err(Error::corrupt(
                 CURRENT,
                 0,
@@ -101,6 +111,96 @@ impl Store {
             ));
         }
         Ok(view)
+    }
+
+    /// Find the single manifest file for the generation CURRENT publishes. The
+    /// engine keeps exactly one version per published generation: any candidate
+    /// for the same generation in the other encoding is discarded before
+    /// CURRENT is installed.
+    fn published_manifest(&self, generation: u64) -> Result<Option<(String, CatalogFormat)>> {
+        let mut found = Vec::new();
+        let entries = fs::read_dir(&self.dir)
+            .map_err(|err| Error::io("list database manifests", &self.dir, err))?;
+        for entry in entries {
+            let entry = entry.map_err(|err| Error::io("list manifest entry", &self.dir, err))?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if let Some((number, format)) = super::view::parse_manifest_name(&name) {
+                if number == generation {
+                    found.push((name, format));
+                }
+            }
+        }
+        match found.len() {
+            0 => Ok(None),
+            1 => Ok(found.pop()),
+            _ => Err(Error::corrupt(
+                CURRENT,
+                0,
+                "two manifest versions claim the published generation",
+            )),
+        }
+    }
+
+    /// Return any other manifest version that claims a generation. Only used to
+    /// sweep abandoned candidates; CURRENT names exactly one encoding.
+    pub fn stale_candidates(&self, view: &View) -> Result<Vec<String>> {
+        let mut found = Vec::new();
+        let entries = fs::read_dir(&self.dir)
+            .map_err(|err| Error::io("list database manifests", &self.dir, err))?;
+        for entry in entries {
+            let entry = entry.map_err(|err| Error::io("list manifest entry", &self.dir, err))?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if let Some((generation, format)) = super::view::parse_manifest_name(&name) {
+                if generation == view.state.generation && format != view.catalog_format {
+                    found.push(name);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Remove a candidate manifest for `view`'s generation that uses a
+    /// different encoding than the candidate about to be published. Called just
+    /// before CURRENT moves, so the published generation always has exactly one
+    /// manifest.
+    pub fn discard_stale_candidates(&self, view: &View) -> Result<()> {
+        for name in self.stale_candidates(view)? {
+            self.remove_manifest(&name)?;
+        }
+        Ok(())
+    }
+
+    /// Remove the unpublished manifest that `prepare_upgrade` staged for the
+    /// generation following `view`.
+    pub fn discard_prepared(&self, view: &View) -> Result<bool> {
+        let generation = view
+            .state
+            .generation
+            .checked_add(1)
+            .ok_or(Error::Limit("view generation"))?;
+        let mut removed = false;
+        for format in [CatalogFormat::Plain, CatalogFormat::Dictionary] {
+            let name = manifest_name(generation, format);
+            let path = self.dir.join(&name);
+            if path.is_file() {
+                self.remove_manifest(&name)?;
+                removed = true;
+            }
+        }
+        Ok(removed)
+    }
+
+    fn remove_manifest(&self, name: &str) -> Result<()> {
+        let path = self.dir.join(name);
+        match fs::remove_file(&path) {
+            Ok(()) => wire::sync_dir(&self.dir),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(Error::io("remove superseded manifest", &path, err)),
+        }
     }
 
     pub fn validate_blocks(&self, view: &View, catalog: &Catalog, high: u64) -> Result<()> {
@@ -141,6 +241,6 @@ impl Store {
     }
 }
 
-fn manifest_name(generation: u64) -> String {
-    format!("MANIFEST.{generation:016x}.v1")
+fn manifest_name(generation: u64, format: CatalogFormat) -> String {
+    super::view::manifest_name(generation, format)
 }

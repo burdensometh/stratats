@@ -6,7 +6,7 @@ use crate::{
 pub type SeriesId = u64;
 pub(crate) const MAX_LABELS: usize = 32;
 const MAX_NAME: usize = 64;
-const MAX_LABEL_VALUE: usize = 256;
+pub(crate) const MAX_LABEL_VALUE: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SeriesKey {

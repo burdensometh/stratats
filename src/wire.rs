@@ -131,6 +131,9 @@ impl Encode {
     pub fn take(self) -> Vec<u8> {
         self.0
     }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
     pub fn sealed(mut self) -> Vec<u8> {
         self.u64(checksum(&self.0));
         self.0

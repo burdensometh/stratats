@@ -4,7 +4,7 @@ use stratats::{
     query::ReadEvidence,
     retention::DurableMaintenance,
     AppendReceipt, Decision, FlushReceipt, Inspect, MaintenancePlan, MaintenanceReceipt, QueryPlan,
-    RawResult, Series, WindowResult,
+    RawResult, Series, UpgradePlan, UpgradeReceipt, WindowResult,
 };
 
 pub fn appended(receipt: &AppendReceipt) {
@@ -93,6 +93,34 @@ pub fn explain(result: &QueryPlan) {
     }
 }
 
+pub fn prepared(plan: &UpgradePlan) {
+    println!(
+        "upgrade_prepared source_gen={} staged_gen={} source={} format={} strings={} plain_bytes={} dictionary_bytes={}",
+        plan.source_generation(),
+        plan.staged_generation(),
+        plan.source_format().name(),
+        stratats::CatalogFormat::Dictionary.name(),
+        plan.dictionary().strings,
+        plan.dictionary().plain_bytes,
+        plan.dictionary().dictionary_bytes,
+    );
+}
+
+pub fn upgraded(receipt: &UpgradeReceipt) {
+    println!(
+        "upgraded gen={} previous_gen={} source={} format={} series={} strings={} plain_bytes={} dictionary_bytes={} covered={}",
+        receipt.generation,
+        receipt.previous_generation,
+        receipt.previous_format.name(),
+        receipt.format.name(),
+        receipt.series,
+        receipt.dictionary.strings,
+        receipt.dictionary.plain_bytes,
+        receipt.dictionary.dictionary_bytes,
+        receipt.covered_sequence,
+    );
+}
+
 pub fn plan(decision: &Decision) {
     println!(
         "plan gen={} now={} raw={}->{} rollup={}->{} target_raw={} source_seq={} stop={}",
@@ -153,6 +181,13 @@ pub fn inspect(result: &Inspect) {
     println!("view gen={} history={} raw_floor={} rollup_floor={} covered={} visible={} series={} head_rows={} replayed={} torn_tail={}",
         view.generation, view.history_start, view.raw_floor, view.rollup_floor, view.covered_sequence,
         result.visible_sequence, result.known_series, result.head_rows, result.replayed_batches, result.removed_torn_wal_tail);
+    println!(
+        "catalog format={} durable_strings={} durable_plain_bytes={} durable_dictionary_bytes={}",
+        result.catalog_format.name(),
+        result.dictionary.strings,
+        result.dictionary.plain_bytes,
+        result.dictionary.dictionary_bytes,
+    );
     for block in &view.active {
         block_line(block);
     }
@@ -185,6 +220,13 @@ pub fn audit(audit: &StorageAudit) {
         audit.active_sequence,
         audit.durable_series,
         audit.live_series,
+    );
+    println!(
+        "catalog format={} durable_strings={} durable_plain_bytes={} durable_dictionary_bytes={}",
+        audit.catalog_format.name(),
+        audit.dictionary.strings,
+        audit.dictionary.plain_bytes,
+        audit.dictionary.dictionary_bytes,
     );
     for (metric, count) in &audit.live_catalog.metrics {
         println!("catalog_metric name={} count={}", metric, count);

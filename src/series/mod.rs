@@ -3,7 +3,7 @@ mod catalog;
 mod key;
 
 pub use audit::{CatalogAudit, LabelAudit};
-pub use catalog::Catalog;
+pub use catalog::{Catalog, DictionaryStats};
 pub use key::{Series, SeriesId, SeriesKey};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

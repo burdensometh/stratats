@@ -28,6 +28,7 @@ target/debug/stratats query var/data explain -20000 20000 metric=reading site=no
 target/debug/stratats inspect var/data
 target/debug/stratats audit var/data
 target/debug/stratats collect var/data
+target/debug/stratats upgrade var/data
 ```
 
 Batch TSV columns are time, value, metric, and optional `name=value` labels. Input may be read from standard input using `-`. A query can combine metric, `name=value`, `name!=value`, `exists:name` and `missing:name` filters. A missing label satisfies only the missing predicate. An empty label value remains a present value. Queries return stable series IDs and time order.
@@ -54,6 +55,18 @@ All binary numbers are little-endian. Strings are UTF-8 with u32 lengths. Curren
 | `wal.v1` | `STSWAL01`, store identity, then framed batches including declarations and per-sample ordinals |
 | `raw-<id>.blk.v1` | `STSBLOCK` v1, extent, source sequence, checksummed pages of canonical winners |
 | `rollup-<id>.blk.v1` | `STSBLOCK` v1, coverage extent, source sequence, checksummed pages of nonempty statistics |
+| `MANIFEST.<gen>.v2` | `STSMANI2`, the same fields as v1 but with the catalog dictionary-encoded |
+
+## Dictionary catalogs
+
+Stores whose labels repeat many values can keep their series catalog in a dictionary form. `Engine::upgrade_catalog` (or `stratats upgrade STORE`) rewrites only the manifest; raw and rollup blocks, the WAL and the stable series IDs are untouched.
+
+- The v2 catalog stores each distinct metric, label name and label value once in a sorted dictionary, then a series ID and dictionary indices per series. Label keys and values are compared as exact bytes, so `west`, `West`, `west ` and the empty value stay distinct, and a missing label stays distinct from an empty one.
+- Series IDs are preserved exactly: the dictionary form keeps the same contiguous, first-allocation numbering as v1, so new writes continue from the highest ID already handed out.
+- `Engine::prepare_upgrade` stages the v2 manifest for the next generation without moving `CURRENT`. If the process dies before publication, the store still opens at the last published generation; `collect_artifacts` (or `stratats collect`) reclaims the staged file. `Engine::abandon_upgrade` discards it directly. `Engine::publish_upgrade` installs a prepared plan, and `Engine::upgrade_catalog` does both steps.
+- Migration reads the durable catalog only. Series that exist solely in an unsealed WAL tail stay in the WAL, replay after the new manifest is published, and remain queryable with their original IDs. The next allocation never reuses any ID present in the durable catalog or the WAL.
+- After a v2 manifest is published, appends, flushes, maintenance and queries keep working across both the archived and recent tiers, and reopening still reads the v2 manifest. A second upgrade on a dictionary store is rejected.
+- `inspect` and `audit` report the active catalog encoding plus the plain and dictionary byte sizes; `stratats upgrade --prepare-only` prints the staged plan.
 
 Finite test stores under `fixtures/v1` are produced with the normal native entry points. `tail` has unflushed writes, `overlap` contains intersecting older and late blocks, and `hybrid` includes both tiers and a proved empty bucket. Regenerate equivalent stores with `bash demo/build-fixtures.sh target/debug/stratats var/fixtures`. Fresh database identities differ across generations of fixtures.
 

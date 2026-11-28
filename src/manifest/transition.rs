@@ -5,7 +5,7 @@ use crate::{
     Error, Result,
 };
 
-use super::View;
+use super::{CatalogFormat, View};
 
 pub(crate) fn validate_publication(old: &View, candidate: &View, visible: u64) -> Result<()> {
     let before = &old.state;
@@ -32,6 +32,14 @@ pub(crate) fn validate_publication(old: &View, candidate: &View, visible: u64) -
     }
     if !candidate.catalog.extends(&old.catalog) {
         return Err(reject("a stable series identity was dropped or changed"));
+    }
+    // The catalog encoding may only move forward, from the plain form to the
+    // dictionary form; a published dictionary catalog is never rewritten as
+    // plain. The series and their IDs are checked by `extends` above.
+    if old.catalog_format == CatalogFormat::Dictionary
+        && candidate.catalog_format != CatalogFormat::Dictionary
+    {
+        return Err(reject("a dictionary catalog was downgraded"));
     }
 
     let next = by_id(&after.active);

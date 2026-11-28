@@ -8,9 +8,64 @@ use crate::{
     Config, Error, Result, TILE_MS,
 };
 
-const MAGIC: &[u8; 8] = b"STSMANI1";
+const MAGIC_V1: &[u8; 8] = b"STSMANI1";
+const MAGIC_V2: &[u8; 8] = b"STSMANI2";
 const RECEIPT: &[u8; 8] = b"STSTICK1";
 const MAX_BLOCKS: usize = 1_000_000;
+
+/// Which on-disk catalog encoding a published manifest uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CatalogFormat {
+    /// Per-series full strings, interleaved with each series record.
+    Plain,
+    /// Shared sorted string dictionary with per-series indices.
+    Dictionary,
+}
+
+impl CatalogFormat {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Dictionary => "dictionary",
+        }
+    }
+
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Plain => "v1",
+            Self::Dictionary => "v2",
+        }
+    }
+
+    fn magic(self) -> &'static [u8; 8] {
+        match self {
+            Self::Plain => MAGIC_V1,
+            Self::Dictionary => MAGIC_V2,
+        }
+    }
+}
+
+pub(crate) fn manifest_name(generation: u64, format: CatalogFormat) -> String {
+    format!("MANIFEST.{generation:016x}.{}", format.suffix())
+}
+
+pub(crate) fn parse_manifest_name(name: &str) -> Option<(u64, CatalogFormat)> {
+    let rest = name.strip_prefix("MANIFEST.")?;
+    let (digits, suffix) = rest.split_once('.')?;
+    if digits.len() != 16 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let generation = u64::from_str_radix(digits, 16).ok()?;
+    if format!("{generation:016x}") != digits {
+        return None;
+    }
+    let format = match suffix {
+        "v1" => CatalogFormat::Plain,
+        "v2" => CatalogFormat::Dictionary,
+        _ => return None,
+    };
+    Some((generation, format))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetentionView {
@@ -28,6 +83,7 @@ pub(crate) struct View {
     pub config: Config,
     pub state: RetentionView,
     pub catalog: Catalog,
+    pub catalog_format: CatalogFormat,
     pub highest_block: BlockId,
     pub retired: BTreeMap<BlockId, Kind>,
     pub maintenance: Option<DurableMaintenance>,
@@ -47,6 +103,7 @@ impl View {
                 active: Vec::new(),
             },
             catalog: Catalog::default(),
+            catalog_format: CatalogFormat::Plain,
             highest_block: 0,
             retired: BTreeMap::new(),
             maintenance: None,
@@ -86,9 +143,9 @@ impl View {
         });
     }
 
-    pub fn encode(&self) -> Result<Vec<u8>> {
+    pub fn encode_as(&self, format: CatalogFormat) -> Result<Vec<u8>> {
         let mut data = Encode::default();
-        data.bytes(MAGIC);
+        data.bytes(format.magic());
         data.u64(self.store);
         data.u64(self.state.generation);
         data.i64(self.config.history_start);
@@ -102,7 +159,10 @@ impl View {
         data.i64(self.state.rollup_floor);
         data.u64(self.state.covered_sequence);
         data.u64(self.highest_block);
-        self.catalog.encode(&mut data)?;
+        match format {
+            CatalogFormat::Plain => self.catalog.encode(&mut data)?,
+            CatalogFormat::Dictionary => data.bytes(&self.catalog.encode_dictionary()?),
+        }
         data.count(self.state.active.len())?;
         for block in &self.state.active {
             block.encode(&mut data)?;
@@ -126,7 +186,14 @@ impl View {
     pub fn decode(file: &str, bytes: &[u8]) -> Result<Self> {
         let body = wire::checked_body(bytes, file)?;
         let mut data = Decode::new(body, file, 0);
-        data.magic(MAGIC)?;
+        let format = if body.starts_with(MAGIC_V1) {
+            CatalogFormat::Plain
+        } else if body.starts_with(MAGIC_V2) {
+            CatalogFormat::Dictionary
+        } else {
+            return Err(data.bad("unsupported manifest magic"));
+        };
+        data.magic(format.magic())?;
         let store = data.u64()?;
         let generation = data.u64()?;
         let history_start = data.i64()?;
@@ -148,7 +215,10 @@ impl View {
         let rollup_floor = data.i64()?;
         let covered_sequence = data.u64()?;
         let highest_block = data.u64()?;
-        let catalog = Catalog::decode(&mut data)?;
+        let catalog = match format {
+            CatalogFormat::Plain => Catalog::decode(&mut data)?,
+            CatalogFormat::Dictionary => Catalog::decode_dictionary(&mut data)?,
+        };
         let mut active = Vec::new();
         let mut ids = BTreeSet::new();
         let mut prior = 0;
@@ -191,6 +261,7 @@ impl View {
                 active,
             },
             catalog,
+            catalog_format: format,
             highest_block,
             retired,
             maintenance,

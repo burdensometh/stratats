@@ -1,5 +1,6 @@
 use std::{fs, path::Path};
 
+use super::CatalogFormat;
 use crate::{wire, Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -30,7 +31,11 @@ pub(crate) struct ArtifactInventory {
     pub prior_manifest_count: usize,
 }
 
-pub(crate) fn classify(dir: &Path, current: u64) -> Result<ArtifactInventory> {
+pub(crate) fn classify_with(
+    dir: &Path,
+    current: u64,
+    published: Option<CatalogFormat>,
+) -> Result<ArtifactInventory> {
     let entries = fs::read_dir(dir).map_err(|err| Error::io("list database metadata", dir, err))?;
     let mut inventory = ArtifactInventory::default();
     for entry in entries {
@@ -41,8 +46,9 @@ pub(crate) fn classify(dir: &Path, current: u64) -> Result<ArtifactInventory> {
         };
         let kind = if is_staging_name(name) {
             ArtifactKind::Staged
-        } else if let Some(generation) = generation_name(name) {
-            if generation <= current {
+        } else if let Some((generation, format)) = super::view::parse_manifest_name(name) {
+            let live = generation == current && published.is_none_or(|live| live == format);
+            if generation < current || live {
                 if generation < current {
                     inventory.prior_manifest_count += 1;
                 }
@@ -69,12 +75,19 @@ pub(crate) fn classify(dir: &Path, current: u64) -> Result<ArtifactInventory> {
     Ok(inventory)
 }
 
-pub(crate) fn sweep(dir: &Path, item: &Artifact, current: u64) -> Result<bool> {
+pub(crate) fn sweep(
+    dir: &Path,
+    item: &Artifact,
+    current: u64,
+    published: Option<CatalogFormat>,
+) -> Result<bool> {
     let allowed = match item.kind {
         ArtifactKind::Staged => is_staging_name(&item.name),
-        ArtifactKind::UnpublishedManifest => {
-            generation_name(&item.name).is_some_and(|number| number > current)
-        }
+        ArtifactKind::UnpublishedManifest => super::view::parse_manifest_name(&item.name)
+            .is_some_and(|(generation, format)| {
+                generation > current
+                    || (generation == current && published.is_some_and(|live| live != format))
+            }),
     };
     if !allowed {
         return Err(Error::Invalid(
@@ -97,10 +110,4 @@ fn is_staging_name(name: &str) -> bool {
         name,
         ".block.install" | ".manifest.install" | ".current.install" | ".wal.install" | ".wal.trim"
     )
-}
-
-fn generation_name(name: &str) -> Option<u64> {
-    let number = name.strip_prefix("MANIFEST.")?.strip_suffix(".v1")?;
-    let generation = u64::from_str_radix(number, 16).ok()?;
-    (format!("{generation:016x}") == number).then_some(generation)
 }

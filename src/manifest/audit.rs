@@ -3,7 +3,8 @@ use crate::{
     Error, Result, Span, FRAME_MS, TILE_MS,
 };
 
-use super::{store::Store, view::View, Artifact};
+use super::{store::Store, view::View, Artifact, CatalogFormat};
+use crate::series::DictionaryStats;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverageProof {
@@ -59,6 +60,8 @@ impl TierAudit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageAudit {
     pub generation: u64,
+    pub catalog_format: CatalogFormat,
+    pub dictionary: DictionaryStats,
     pub publication_sequence: u64,
     pub active_sequence: u64,
     pub durable_series: usize,
@@ -80,7 +83,11 @@ pub(crate) fn validate_live(
     let view = store.open_store()?;
     verify_pointer(expected, &view)?;
     store.validate_blocks(&view, catalog, visible)?;
-    let artifacts = super::artifacts::classify(&store.dir, view.state.generation)?;
+    let artifacts = super::artifacts::classify_with(
+        &store.dir,
+        view.state.generation,
+        Some(view.catalog_format),
+    )?;
     let result = describe(
         &view,
         catalog.audit_indexes()?,
@@ -94,6 +101,7 @@ fn verify_pointer(expected: &View, disk: &View) -> Result<()> {
     if disk.store != expected.store
         || disk.state != expected.state
         || disk.config != expected.config
+        || disk.catalog_format != expected.catalog_format
         || disk.highest_block != expected.highest_block
         || disk.retired != expected.retired
         || disk.maintenance != expected.maintenance
@@ -144,6 +152,8 @@ fn describe(
     cover.sort_unstable_by_key(|proof| proof.retained.start);
     Ok(StorageAudit {
         generation: view.state.generation,
+        catalog_format: view.catalog_format,
+        dictionary: view.catalog.dictionary_stats(),
         publication_sequence: view.state.covered_sequence,
         active_sequence,
         durable_series: view.catalog.len(),
