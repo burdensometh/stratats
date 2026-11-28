@@ -18,7 +18,7 @@ use crate::{
         PreparedMaintenance,
     },
     series::Catalog,
-    Config, Error, Input, Result, Span,
+    Config, Error, Input, Result, RetractReceipt, Retraction, Span,
 };
 
 pub struct Engine {
@@ -150,6 +150,12 @@ impl Engine {
             Ok(())
         })?;
         store.validate_blocks(&view, &catalog, replay.last)?;
+        manifest::validate_live_retractions(
+            &view.state.retractions,
+            &catalog,
+            replay.last,
+            view.state.history_start,
+        )?;
         journal.repair_tail(&replay)?;
         let state = State::new(
             view,
@@ -223,6 +229,133 @@ impl Engine {
         self.pin_view()?.explain_window(span, options)
     }
 
+    /// Withdraw every sample of the selected existing series inside `span`.
+    ///
+    /// The span must lie entirely within current raw coverage: its start may
+    /// not be below the raw retention frontier. A request that crosses that
+    /// frontier is rejected as a whole and changes no visible point. Accepted
+    /// retractions hide matching points in every overlapping raw block and in
+    /// the write head, while later writes with a higher batch sequence may
+    /// reuse the same millisecond. The record is durable, applies to new
+    /// rollups, and leaves already pinned read views at their original values.
+    ///
+    /// Both argument orders are accepted: `retract(span, &series)` and
+    /// `retract(&series, span)`.
+    pub fn retract<A, B>(&self, left: A, right: B) -> Result<RetractReceipt>
+    where
+        A: manifest::RetractArg,
+        B: manifest::RetractArg,
+    {
+        let mut state = self.available()?;
+        self.retract_locked(&mut state, &left, &right)
+    }
+
+    /// Alias for [`Engine::retract`].
+    pub fn withdraw<A, B>(&self, left: A, right: B) -> Result<RetractReceipt>
+    where
+        A: manifest::RetractArg,
+        B: manifest::RetractArg,
+    {
+        self.retract(left, right)
+    }
+
+    /// Alias for [`Engine::retract`].
+    pub fn retract_range<A, B>(&self, left: A, right: B) -> Result<RetractReceipt>
+    where
+        A: manifest::RetractArg,
+        B: manifest::RetractArg,
+    {
+        self.retract(left, right)
+    }
+
+    /// Withdraw the selected series over `[start, end)`.
+    pub fn retract_between<T>(&self, start: i64, end: i64, target: T) -> Result<RetractReceipt>
+    where
+        T: manifest::RetractArg,
+    {
+        let span = Span::new(start, end)?;
+        self.retract(span, target)
+    }
+
+    fn retract_locked(
+        &self,
+        state: &mut State,
+        left: &(impl manifest::RetractArg + ?Sized),
+        right: &(impl manifest::RetractArg + ?Sized),
+    ) -> Result<RetractReceipt> {
+        let floor = state.view.state.raw_floor;
+        let through = state.sequence;
+        let (span, ids) = manifest::resolve_retraction(left, right, &state.catalog)?;
+        span.validate()?;
+        if span.start < floor {
+            return Err(Error::TooLate {
+                time: span.start,
+                floor,
+            });
+        }
+        let series = ids
+            .iter()
+            .map(|&id| {
+                Ok(crate::Series {
+                    id,
+                    key: state.catalog.key(id).cloned().ok_or_else(|| {
+                        Error::Invalid("retraction names unknown series".to_owned())
+                    })?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        if through == 0 {
+            return Ok(RetractReceipt {
+                generation: state.view.state.generation,
+                through: 0,
+                series,
+                removed: 0,
+                retractions: state.view.state.retractions.clone(),
+            });
+        }
+
+        // Count the still-visible points this request will hide, using the
+        // retractions already in force so repeated calls report no new work.
+        let id_set: BTreeSet<_> = ids.iter().copied().collect();
+        let mut evidence = query::ReadEvidence::default();
+        let visible = query::merge_raw(
+            &self.files,
+            &state.head,
+            &state.view.state,
+            span,
+            Some(&id_set),
+            None,
+            &mut evidence,
+        )?;
+        let removed = visible.len();
+
+        let mut candidate = state.view.next()?;
+        for &series in &ids {
+            candidate.state.retractions.push(Retraction {
+                series,
+                span,
+                through,
+            });
+        }
+        candidate.state.retractions =
+            manifest::normalise_retractions(candidate.state.retractions.clone());
+        if candidate.state.retractions.len() > 1_000_000 {
+            return Err(Error::Limit("retraction records"));
+        }
+        self.publish(state, candidate)?;
+        // The immutable blocks keep the withdrawn versions and filter them at
+        // read time; the mutable head must not carry them into a later flush.
+        Arc::make_mut(&mut state.head).retract(&ids, span, through);
+        Ok(RetractReceipt {
+            generation: state.view.state.generation,
+            through,
+            series,
+            removed,
+            retractions: state.view.state.retractions.clone(),
+        })
+    }
+
     pub fn freeze_prefix(&self) -> Result<FlushPlan> {
         let snapshot = self.pin_view()?;
         Ok(FlushPlan { snapshot })
@@ -235,10 +368,11 @@ impl Engine {
     pub fn publish_flush(&self, plan: FlushPlan) -> Result<FlushReceipt> {
         let frozen = plan.snapshot;
         let floor = frozen.view.state.raw_floor;
+        let retractions = &frozen.view.state.retractions;
         let rows: Vec<_> = frozen
             .head
             .all()
-            .filter(|sample| sample.time >= floor)
+            .filter(|sample| sample.time >= floor && !manifest::hides_any(retractions, sample))
             .collect();
         let mut state = self.available()?;
         if !Arc::ptr_eq(&state.view, &frozen.view) {
@@ -520,6 +654,15 @@ impl Snapshot {
     pub fn view(&self) -> &RetentionView {
         &self.view.state
     }
+
+    /// Durable retraction records in force for this pinned view.
+    ///
+    /// A view pinned before a retraction does not contain it and keeps reading
+    /// the original rows.
+    pub fn retractions(&self) -> &[Retraction] {
+        &self.view.state.retractions
+    }
+
     pub fn visible_sequence(&self) -> u64 {
         self.sequence
     }

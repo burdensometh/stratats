@@ -8,9 +8,13 @@ use crate::{
     Config, Error, Result, TILE_MS,
 };
 
+use super::retraction::Retraction;
+
 const MAGIC: &[u8; 8] = b"STSMANI1";
 const RECEIPT: &[u8; 8] = b"STSTICK1";
+const RETRACT: &[u8; 8] = b"STSRETR1";
 const MAX_BLOCKS: usize = 1_000_000;
+const MAX_RETRACTIONS: usize = 1_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetentionView {
@@ -20,6 +24,7 @@ pub struct RetentionView {
     pub rollup_floor: i64,
     pub covered_sequence: u64,
     pub active: Vec<BlockRef>,
+    pub retractions: Vec<Retraction>,
 }
 
 #[derive(Debug, Clone)]
@@ -45,6 +50,7 @@ impl View {
                 rollup_floor: config.history_start,
                 covered_sequence: 0,
                 active: Vec::new(),
+                retractions: Vec::new(),
             },
             catalog: Catalog::default(),
             highest_block: 0,
@@ -116,6 +122,13 @@ impl View {
             data.bytes(RECEIPT);
             record.encode(&mut data)?;
         }
+        if !self.state.retractions.is_empty() {
+            data.bytes(RETRACT);
+            data.count(self.state.retractions.len())?;
+            for item in &self.state.retractions {
+                item.encode(&mut data);
+            }
+        }
         let bytes = data.sealed();
         if bytes.len() > MAX_FILE {
             return Err(Error::Limit("manifest bytes"));
@@ -172,12 +185,27 @@ impl View {
             prior = id;
             retired.insert(id, kind);
         }
-        let maintenance = if data.is_end() {
-            None
-        } else {
-            data.magic(RECEIPT)?;
-            Some(DurableMaintenance::decode(&mut data)?)
-        };
+        let mut maintenance: Option<DurableMaintenance> = None;
+        let mut retractions = Vec::new();
+        while !data.is_end() {
+            let tag = data.bytes(8)?;
+            if tag == RECEIPT {
+                if maintenance.is_some() {
+                    return Err(data.bad("duplicate maintenance receipt"));
+                }
+                maintenance = Some(DurableMaintenance::decode(&mut data)?);
+            } else if tag == RETRACT {
+                if !retractions.is_empty() {
+                    return Err(data.bad("duplicate retraction table"));
+                }
+                for _ in 0..data.count(MAX_RETRACTIONS)? {
+                    retractions.push(Retraction::decode(&mut data)?);
+                }
+            } else {
+                return Err(data.bad("unknown manifest trailer"));
+            }
+        }
+        let retractions = super::retraction::normalise(retractions);
         data.end()?;
         let result = Self {
             store,
@@ -189,6 +217,7 @@ impl View {
                 rollup_floor,
                 covered_sequence,
                 active,
+                retractions,
             },
             catalog,
             highest_block,
@@ -210,6 +239,7 @@ impl View {
             || view.rollup_floor.rem_euclid(TILE_MS) != 0
             || view.active.len() > MAX_BLOCKS
             || self.retired.len() > MAX_BLOCKS
+            || view.retractions.len() > MAX_RETRACTIONS
             || self.catalog.len() > self.config.max_series
         {
             return Err(Error::corrupt(
@@ -218,6 +248,8 @@ impl View {
                 "invalid retention frontiers, limits or store identity",
             ));
         }
+        super::retraction::validate(&view.retractions, view.history_start)
+            .map_err(|err| Error::corrupt(file, 0, err.to_string()))?;
         if let Some(record) = &self.maintenance {
             record
                 .validate()

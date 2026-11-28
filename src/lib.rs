@@ -15,7 +15,7 @@ pub use config::{Config, Policy};
 pub use engine::{AppendReceipt, Engine, FlushPlan, FlushReceipt, Inspect, Snapshot};
 pub use error::{Error, Result};
 pub use ingest::{Input, Sample, Stamp};
-pub use manifest::{Clock, FaultInjector, FaultPoint, SystemClock};
+pub use manifest::{Clock, FaultInjector, FaultPoint, RetractReceipt, Retraction, SystemClock};
 pub use query::{
     Coverage, Gap, Predicate, QueryOptions, QueryPlan, RawResult, Window, WindowResult,
 };

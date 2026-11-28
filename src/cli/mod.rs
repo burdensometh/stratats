@@ -14,6 +14,7 @@ const HELP: &str = "StrataTS\n\
   stratats append STORE BATCH-TSV|-\n\
   stratats flush STORE\n\
   stratats query STORE raw|window|explain START END [metric=NAME] [k=VALUE|k!=VALUE|exists:k|missing:k ...]\n\
+  stratats retract STORE START END [metric=NAME] [k=VALUE|k!=VALUE|exists:k|missing:k ...]\n\
   stratats plan STORE NOW\n\
   stratats tick STORE [NOW]\n\
   stratats inspect STORE\n\
@@ -57,6 +58,12 @@ pub fn run(args: Vec<String>) -> Result<()> {
                 "explain" => output::explain(&engine.explain_window(span, &options)?),
                 _ => return Err(invalid("expected raw, window or explain")),
             }
+        }
+        ["retract", path, start, end, selectors @ ..] => {
+            let engine = Engine::open(path)?;
+            let span = Span::new(integer(start)?, integer(end)?)?;
+            let options = select(selectors)?;
+            output::retracted(&engine.retract(span, &options)?);
         }
         ["plan", path, now] => {
             let engine = Engine::open(path)?;

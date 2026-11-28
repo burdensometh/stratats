@@ -4,8 +4,25 @@ use stratats::{
     query::ReadEvidence,
     retention::DurableMaintenance,
     AppendReceipt, Decision, FlushReceipt, Inspect, MaintenancePlan, MaintenanceReceipt, QueryPlan,
-    RawResult, Series, WindowResult,
+    RawResult, RetractReceipt, Series, WindowResult,
 };
+
+pub fn retracted(receipt: &RetractReceipt) {
+    println!(
+        "retracted gen={} through={} removed={} records={}",
+        receipt.generation,
+        receipt.through,
+        receipt.removed,
+        receipt.retractions.len()
+    );
+    series(&receipt.series);
+    for item in &receipt.retractions {
+        println!(
+            "retraction series={} start={} end={} through={}",
+            item.series, item.span.start, item.span.end, item.through
+        );
+    }
+}
 
 pub fn appended(receipt: &AppendReceipt) {
     println!(
@@ -159,6 +176,12 @@ pub fn inspect(result: &Inspect) {
     inventory("retired", &result.retired);
     inventory("orphaned", &result.orphaned);
     inventory("reclaimable", &result.reclaimable);
+    for item in &view.retractions {
+        println!(
+            "retraction series={} start={} end={} through={}",
+            item.series, item.span.start, item.span.end, item.through
+        );
+    }
     println!("pinned {:?}", result.pinned_old_generations);
     println!("prior_manifests {}", result.prior_manifest_count);
     for item in &result.staged {
@@ -211,6 +234,12 @@ pub fn audit(audit: &StorageAudit) {
             proof.block, proof.physical.start, proof.physical.end, proof.retained.start,
             proof.retained.end, proof.complete_tiles, proof.bucket_positions, proof.materialized_rows,
             proof.input_sequence, proof.input_blocks, proof.checksum,
+        );
+    }
+    for item in &audit.retractions {
+        println!(
+            "retraction series={} start={} end={} through={}",
+            item.series, item.span.start, item.span.end, item.through
         );
     }
     for item in &audit.reclaimable_artifacts {

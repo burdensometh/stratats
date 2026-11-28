@@ -8,6 +8,7 @@ use crate::{
 };
 
 use super::ReadEvidence;
+use crate::manifest::hides_any;
 
 pub(crate) fn merge_raw(
     files: &BlockFiles,
@@ -22,6 +23,7 @@ pub(crate) fn merge_raw(
     if series.is_some_and(BTreeSet::is_empty) {
         return Ok(winners.rows);
     }
+    let retractions = &view.retractions;
     for block in view
         .active
         .iter()
@@ -34,6 +36,9 @@ pub(crate) fn merge_raw(
         evidence.decoded_raw += block.rows;
         evidence.eligible_raw += read.rows.len();
         for sample in read.rows {
+            if hides_any(retractions, &sample) {
+                continue;
+            }
             winners.offer(sample)?;
         }
     }
@@ -42,12 +47,18 @@ pub(crate) fn merge_raw(
         for &id in ids {
             for sample in head.get_series(id, span) {
                 evidence.eligible_head += 1;
+                if hides_any(retractions, &sample) {
+                    continue;
+                }
                 winners.offer(sample)?;
             }
         }
     } else {
         for sample in head.all().filter(|row| span.contains(row.time)) {
             evidence.eligible_head += 1;
+            if hides_any(retractions, &sample) {
+                continue;
+            }
             winners.offer(sample)?;
         }
     }

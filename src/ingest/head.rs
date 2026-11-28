@@ -51,4 +51,14 @@ impl Head {
             .max()
             .unwrap_or(0)
     }
+
+    /// Drop write-head rows hidden by a retraction of `span` for `series`.
+    ///
+    /// Blocks are immutable and filtered at read time, but the head is live
+    /// state and should not carry withdrawn rows into a later flush.
+    pub fn retract(&mut self, series: &[SeriesId], span: Span, through: u64) {
+        self.rows.retain(|(id, time), sample| {
+            !(span.contains(*time)) || !series.contains(id) || sample.stamp.batch_seq > through
+        });
+    }
 }

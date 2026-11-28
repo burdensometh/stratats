@@ -33,6 +33,16 @@ pub(crate) fn validate_publication(old: &View, candidate: &View, visible: u64) -
     if !candidate.catalog.extends(&old.catalog) {
         return Err(reject("a stable series identity was dropped or changed"));
     }
+    if !before
+        .retractions
+        .iter()
+        .all(|item| after.retractions.contains(item))
+    {
+        return Err(reject("a durable retraction was dropped or changed"));
+    }
+    if after.retractions.iter().any(|item| item.through > visible) {
+        return Err(reject("a retraction exceeds the visible write sequence"));
+    }
 
     let next = by_id(&after.active);
     let prior = by_id(&before.active);

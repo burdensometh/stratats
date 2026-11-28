@@ -67,6 +67,7 @@ pub struct StorageAudit {
     pub raw: TierAudit,
     pub rollup: TierAudit,
     pub cover: Vec<CoverageProof>,
+    pub retractions: Vec<crate::manifest::Retraction>,
     pub reclaimable_artifacts: Vec<Artifact>,
     pub last_maintenance: Option<crate::retention::DurableMaintenance>,
 }
@@ -152,6 +153,7 @@ fn describe(
         raw,
         rollup,
         cover,
+        retractions: view.state.retractions.clone(),
         reclaimable_artifacts,
         last_maintenance: view.maintenance.clone(),
     })
