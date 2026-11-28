@@ -7,6 +7,7 @@ use std::{
 
 use crate::{
     blocks::{BlockFiles, BlockId, Kind},
+    compaction::{self, CompactPlan, CompactReceipt, Replacement},
     ingest::{Batch, Head, Journal, WAL_FILE},
     manifest::{
         self, Artifact, Clock, FaultInjector, FaultPoint, NoFault, RetentionView, StorageAudit,
@@ -277,6 +278,80 @@ impl Engine {
     pub fn plan_tick(&self, now_ms: i64) -> Result<MaintenancePlan> {
         let snapshot = self.pin_view()?;
         Ok(retention::plan_tick(snapshot, now_ms))
+    }
+
+    /// Freeze a compaction input over the current generation. Source blocks are
+    /// read and merged up front; nothing is written until [`Self::publish_compact`].
+    pub fn plan_compact(&self, filter: Option<Span>) -> Result<CompactPlan> {
+        compaction::plan(self.pin_view()?, filter)
+    }
+
+    pub fn compact(&self) -> Result<CompactReceipt> {
+        self.publish_compact(self.plan_compact(None)?)
+    }
+
+    pub fn publish_compact(&self, plan: CompactPlan) -> Result<CompactReceipt> {
+        let mut state = self.available()?;
+        if !Arc::ptr_eq(&state.view, &plan.snapshot.view) {
+            return Err(Error::StalePlan);
+        }
+        let mut receipt = CompactReceipt {
+            generation: state.view.state.generation,
+            replacements: Vec::new(),
+            retired: Vec::new(),
+            pages: 0,
+            bytes: 0,
+        };
+        if plan.groups.is_empty() {
+            return Ok(receipt);
+        }
+        let mut candidate = state.view.next()?;
+        let mut retired = std::collections::BTreeSet::new();
+        for group in &plan.groups {
+            let sources = compaction::source_ids(&group.header.sources);
+            // Every source row was written at or before its block's source
+            // sequence, so their maximum bounds the merged rows' stamps and
+            // stays within the covered prefix the manifest already trusts.
+            let through = group
+                .header
+                .sources
+                .iter()
+                .map(|block| block.source_sequence)
+                .max()
+                .unwrap_or(0);
+            let id = self.allocate(&candidate)?;
+            let block = self.files.write_compacted(
+                id,
+                group.header.span,
+                through,
+                sources.clone(),
+                &group.winners,
+            )?;
+            self.hit(FaultPoint::AfterBlockSync)?;
+            receipt.replacements.push(Replacement {
+                block: id,
+                span: block.span,
+                rows: block.rows,
+                sources: sources.clone(),
+                pages: block.pages,
+                bytes: block.bytes,
+            });
+            retired.extend(sources);
+            receipt.pages += block.pages;
+            receipt.bytes += block.bytes;
+            candidate.add_block(block);
+        }
+        candidate
+            .state
+            .active
+            .retain(|block| !retired.contains(&block.id));
+        for id in &retired {
+            candidate.retired.insert(*id, Kind::Raw);
+        }
+        receipt.retired = retired.into_iter().collect();
+        self.publish(&mut state, candidate)?;
+        receipt.generation = state.view.state.generation;
+        Ok(receipt)
     }
 
     pub fn tick(&self) -> Result<MaintenanceReceipt> {

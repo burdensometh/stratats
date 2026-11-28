@@ -85,6 +85,44 @@ impl BlockFiles {
         )
     }
 
+    /// Replace a group of overlapping raw blocks with their canonical winners.
+    /// The new block keeps every `(series, millisecond)` winner together with
+    /// its original write stamp, so later head or block writes with a newer
+    /// stamp continue to shadow these rows.
+    pub fn write_compacted(
+        &self,
+        id: BlockId,
+        span: Span,
+        through: u64,
+        sources: Vec<BlockId>,
+        rows: &[Sample],
+    ) -> Result<BlockRef> {
+        if span.validate().is_err()
+            || through == 0
+            || sources.is_empty()
+            || sources.iter().any(|source| *source == 0 || *source >= id)
+            || sources.windows(2).any(|pair| pair[0] >= pair[1])
+            || rows.is_empty()
+            || rows.windows(2).any(|pair| pair[0].key() >= pair[1].key())
+            || rows
+                .iter()
+                .any(|sample| !span.contains(sample.time) || sample.stamp.batch_seq > through)
+        {
+            return Err(Error::Invalid(
+                "compacted raw block is not a canonical winner set".to_owned(),
+            ));
+        }
+        self.write(
+            id,
+            Kind::Raw,
+            span,
+            through,
+            sources,
+            rows,
+            |sample, page| sample.encode(page),
+        )
+    }
+
     pub fn next_id(&self) -> Result<BlockId> {
         let latest = self
             .inventory()?

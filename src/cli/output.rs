@@ -3,8 +3,8 @@ use stratats::{
     manifest::StorageAudit,
     query::ReadEvidence,
     retention::DurableMaintenance,
-    AppendReceipt, Decision, FlushReceipt, Inspect, MaintenancePlan, MaintenanceReceipt, QueryPlan,
-    RawResult, Series, WindowResult,
+    AppendReceipt, CompactPlan, CompactReceipt, Decision, FlushReceipt, Inspect, MaintenancePlan,
+    MaintenanceReceipt, QueryPlan, RawResult, Series, WindowResult,
 };
 
 pub fn appended(receipt: &AppendReceipt) {
@@ -146,6 +146,39 @@ pub fn maintenance(receipt: &MaintenanceReceipt) {
             optional(latest),
         );
     }
+}
+
+pub fn compact_plan(plan: &CompactPlan) {
+    for group in plan.groups() {
+        let sources: Vec<_> = group.sources.iter().map(|block| block.id).collect();
+        println!(
+            "compact_group start={} end={} sources={:?} rows={}",
+            group.span.start, group.span.end, sources, group.rows
+        );
+    }
+}
+
+pub fn compacted(receipt: &CompactReceipt) {
+    for item in &receipt.replacements {
+        println!(
+            "compacted block={} start={} end={} rows={} sources={:?} pages={} bytes={}",
+            item.block,
+            item.span.start,
+            item.span.end,
+            item.rows,
+            item.sources,
+            item.pages,
+            item.bytes
+        );
+    }
+    println!(
+        "compact gen={} replacements={} retired={:?} pages={} bytes={}",
+        receipt.generation,
+        receipt.replacements.len(),
+        receipt.retired,
+        receipt.pages,
+        receipt.bytes
+    );
 }
 
 pub fn inspect(result: &Inspect) {

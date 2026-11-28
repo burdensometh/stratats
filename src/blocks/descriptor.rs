@@ -92,8 +92,7 @@ impl BlockRef {
         if id == 0
             || bytes > MAX_FILE as u64
             || pages != rows.div_ceil(PAGE_ROWS)
-            || (kind == Kind::Raw
-                && (rows == 0 || !source_blocks.is_empty() || source_sequence == 0))
+            || (kind == Kind::Raw && (rows == 0 || source_sequence == 0))
             || source_blocks.iter().any(|source| *source >= id)
         {
             return Err(reader.bad("invalid block descriptor"));

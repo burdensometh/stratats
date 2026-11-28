@@ -16,6 +16,7 @@ const HELP: &str = "StrataTS\n\
   stratats query STORE raw|window|explain START END [metric=NAME] [k=VALUE|k!=VALUE|exists:k|missing:k ...]\n\
   stratats plan STORE NOW\n\
   stratats tick STORE [NOW]\n\
+  stratats compact STORE [START END]\n\
   stratats inspect STORE\n\
   stratats audit STORE\n\
   stratats collect STORE\n\
@@ -68,6 +69,17 @@ pub fn run(args: Vec<String>) -> Result<()> {
             let engine = Engine::open(path)?;
             let plan = engine.plan_tick(integer(now)?)?;
             output::maintenance(&engine.apply_tick(plan)?);
+        }
+        ["compact", path, rest @ ..] => {
+            let engine = Engine::open(path)?;
+            let filter = match rest {
+                [] => None,
+                [start, end] => Some(Span::new(integer(start)?, integer(end)?)?),
+                _ => return Err(invalid("compact accepts an optional START END span")),
+            };
+            let plan = engine.plan_compact(filter)?;
+            output::compact_plan(&plan);
+            output::compacted(&engine.publish_compact(plan)?);
         }
         ["inspect", path] => output::inspect(&Engine::open(path)?.inspect_view()?),
         ["audit", path] => output::audit(&Engine::open(path)?.audit_storage()?),

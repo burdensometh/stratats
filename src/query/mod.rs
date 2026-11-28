@@ -9,4 +9,4 @@ pub use coverage::{
 };
 pub(crate) use executor::{explain, raw, windows};
 pub use layout::{Gap, PlannedBucket, QueryPlan};
-pub(crate) use merge::merge_raw;
+pub(crate) use merge::{merge_blocks, merge_raw};

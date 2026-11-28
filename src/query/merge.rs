@@ -1,7 +1,7 @@
 use std::collections::{btree_map, BTreeMap, BTreeSet};
 
 use crate::{
-    blocks::{BlockFiles, Kind},
+    blocks::{BlockFiles, BlockRef, Kind},
     ingest::Head,
     manifest::RetentionView,
     Error, Result, Sample, SeriesId, Span,
@@ -22,21 +22,12 @@ pub(crate) fn merge_raw(
     if series.is_some_and(BTreeSet::is_empty) {
         return Ok(winners.rows);
     }
-    for block in view
+    let blocks: Vec<&BlockRef> = view
         .active
         .iter()
         .filter(|block| block.kind == Kind::Raw && block.span.overlaps(span))
-    {
-        let read = files.open_cursor(block, span, series)?;
-        evidence.blocks.push(block.id);
-        evidence.pages += read.pages;
-        evidence.bytes += read.bytes;
-        evidence.decoded_raw += block.rows;
-        evidence.eligible_raw += read.rows.len();
-        for sample in read.rows {
-            winners.offer(sample)?;
-        }
-    }
+        .collect();
+    collect_blocks(files, &blocks, span, series, &mut winners, evidence)?;
 
     if let Some(ids) = series {
         for &id in ids {
@@ -54,6 +45,42 @@ pub(crate) fn merge_raw(
     evidence.winner_count = winners.rows.len();
     evidence.shadowed_versions = winners.shadowed;
     Ok(winners.rows)
+}
+
+/// Merge the canonical winners of a predefined set of raw blocks. Compaction
+/// uses this to rewrite overlapping blocks while preserving each series and
+/// millisecond's winning value and its original write stamp.
+pub(crate) fn merge_blocks(
+    files: &BlockFiles,
+    blocks: &[&BlockRef],
+    span: Span,
+    evidence: &mut ReadEvidence,
+) -> Result<BTreeMap<(SeriesId, i64), Sample>> {
+    let mut winners = Winners::new(None);
+    collect_blocks(files, blocks, span, None, &mut winners, evidence)?;
+    Ok(winners.rows)
+}
+
+fn collect_blocks(
+    files: &BlockFiles,
+    blocks: &[&BlockRef],
+    span: Span,
+    series: Option<&BTreeSet<SeriesId>>,
+    winners: &mut Winners,
+    evidence: &mut ReadEvidence,
+) -> Result<()> {
+    for block in blocks {
+        let read = files.open_cursor(block, span, series)?;
+        evidence.blocks.push(block.id);
+        evidence.pages += read.pages;
+        evidence.bytes += read.bytes;
+        evidence.decoded_raw += block.rows;
+        evidence.eligible_raw += read.rows.len();
+        for sample in read.rows {
+            winners.offer(sample)?;
+        }
+    }
+    Ok(())
 }
 
 struct Winners {

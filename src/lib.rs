@@ -5,12 +5,15 @@ mod time;
 mod wire;
 
 pub mod blocks;
+pub mod compaction;
 pub mod ingest;
 pub mod manifest;
 pub mod query;
 pub mod retention;
 pub mod series;
 
+pub use blocks::{BlockId, BlockRef, Kind};
+pub use compaction::{CompactGroup, CompactPlan, CompactReceipt, Replacement};
 pub use config::{Config, Policy};
 pub use engine::{AppendReceipt, Engine, FlushPlan, FlushReceipt, Inspect, Snapshot};
 pub use error::{Error, Result};

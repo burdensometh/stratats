@@ -25,6 +25,7 @@ target/debug/stratats plan var/data 60000
 target/debug/stratats tick var/data 60000
 target/debug/stratats query var/data window -20000 20000 metric=reading site=north
 target/debug/stratats query var/data explain -20000 20000 metric=reading site=north
+target/debug/stratats compact var/data
 target/debug/stratats inspect var/data
 target/debug/stratats audit var/data
 target/debug/stratats collect var/data
@@ -40,6 +41,7 @@ The configuration defines the earliest managed time (a 60-second boundary) and t
 - `Engine::freeze_prefix` captures a series catalog, head and generation. `publish_flush` installs that prefix after checking its generation. Concurrent writes stay in the WAL suffix and can supersede its rows. The original suffix frame bytes are preserved when trimming.
 - A fixed `Snapshot` holds a shared reference to the manifest generation, its head and catalog, and the database lease. Snapshot users who start reading physical blocks after a publication still see their old generation. Collection removes unreachable retired or orphaned block files.
 - Raw expiry advances on complete 60-second boundaries. A retained portion of the expiring range gets a rollup coverage record even when every bucket is empty. Retention verifies raw inputs before publication and rejects a plan when newer writes touch retiring tiles. Its coarse retention frontier and raw frontier are monotonic.
+- `plan_compact` freezes a generation and groups raw blocks whose extents overlap, directly or transitively. Each group is read and merged to one winner per series and millisecond, keeping that winner's original write stamp, so a newer head or block write still shadows the result. `publish_compact` installs one replacement block per group and retires every source in the same generation; a source and its replacement never contribute in the same generation. A frozen plan that no longer matches the current generation is rejected. Views pinned before compaction keep reading their source blocks, which stay reclaimable but unlinked until those readers release. `compact STORE [START END]` restricts the work to groups overlapping a span.
 - The raw scan reports intervals outside raw coverage. The window operation reports exact count, i128 sum and extrema for each 10-second bucket and series. Recent partial buckets use raw rows. A partial archived bucket is explicitly uncovered. Empty covered buckets have zero count and no extrema. `explain` returns metadata-only evidence including per-bucket tier, candidate blocks and uncovered reason.
 - After append durability or CURRENT installation has an uncertain outcome, an injected failure can require reopening. Recovery uses only CURRENT, referenced active blocks and the WAL suffix. The latest successful maintenance receipt stays in the manifest and can be audited after reopening. The audit checks the current pointer and physical contents, then emits retained coverage and its source evidence. An incomplete final WAL frame is repaired after active storage is validated, while a complete invalid frame is located and reported. The parent of an interrupted command should inspect or reopen to establish the observed state.
 
@@ -52,9 +54,9 @@ All binary numbers are little-endian. Strings are UTF-8 with u32 lengths. Curren
 | `CURRENT` | `STSCUR01`, store identity, generation, checksum |
 | `MANIFEST.<gen>.v1` | `STSMANI1`, limits and TTL policy, two frontiers, WAL prefix, stable series catalog, active and retired block identities, optional maintenance receipt, checksum |
 | `wal.v1` | `STSWAL01`, store identity, then framed batches including declarations and per-sample ordinals |
-| `raw-<id>.blk.v1` | `STSBLOCK` v1, extent, source sequence, checksummed pages of canonical winners |
+| `raw-<id>.blk.v1` | `STSBLOCK` v1, extent, source sequence, checksummed pages of canonical winners; a compacted replacement also lists the source block IDs it replaced |
 | `rollup-<id>.blk.v1` | `STSBLOCK` v1, coverage extent, source sequence, checksummed pages of nonempty statistics |
 
 Finite test stores under `fixtures/v1` are produced with the normal native entry points. `tail` has unflushed writes, `overlap` contains intersecting older and late blocks, and `hybrid` includes both tiers and a proved empty bucket. Regenerate equivalent stores with `bash demo/build-fixtures.sh target/debug/stratats var/fixtures`. Fresh database identities differ across generations of fixtures.
 
-The native tests compare against a plain map, exercise fixed generations across concurrent lifecycle operations, and interrupt a child process around WAL fsync, block sync, CURRENT publication and WAL trimming. The benchmarks measure label selectivity, overlapping block merge and cold rollup reads, with correctness checks and candidate/page counters.
+The native tests compare against a plain map, exercise fixed generations across concurrent lifecycle operations, compact overlapping blocks while freezing readers, and interrupt a child process around WAL fsync, block sync, CURRENT publication and WAL trimming. The benchmarks measure label selectivity, overlapping block merge and cold rollup reads, with correctness checks and candidate/page counters.

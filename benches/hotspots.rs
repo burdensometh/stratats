@@ -19,6 +19,7 @@ fn main() {
     let _cleanup = Cleanup(root.clone());
     labels(&root.join("labels"));
     overlays(&root.join("overlays"));
+    compacted(&root.join("compacted"));
     rollup(&root.join("rollup"));
 }
 
@@ -92,6 +93,38 @@ fn overlays(path: &Path) {
     }
     println!(
         "merge layers=16 reads=30 hits=6000 pages={pages} us={}",
+        timer.elapsed().as_micros()
+    );
+}
+
+fn compacted(path: &Path) {
+    let engine = Engine::create(path, Config::default()).unwrap();
+    let key = SeriesKey::new("m", Vec::new()).unwrap();
+    for version in 0..16i64 {
+        let rows = (0..2000)
+            .map(|time| Input::new(key.clone(), time, time + 100 * version))
+            .collect();
+        engine.append_batch(rows).unwrap();
+        engine.flush().unwrap();
+    }
+    let timer = Instant::now();
+    let plan = engine.plan_compact(None).unwrap();
+    let groups = plan.groups().count();
+    let receipt = engine.publish_compact(plan).unwrap();
+    assert_eq!(groups, 1);
+    assert_eq!(receipt.replacements.len(), 1);
+    assert_eq!(receipt.retired.len(), 16);
+    let opt = QueryOptions::metric("m");
+    let mut pages = 0;
+    for _ in 0..30 {
+        let result = engine.scan_raw(Span::new(500, 700).unwrap(), &opt).unwrap();
+        assert_eq!(result.rows.len(), 200);
+        assert_eq!(result.rows[0].value, 2000);
+        pages += result.evidence.pages;
+    }
+    println!(
+        "compact layers=16 replaced=1 rows={} reads=30 pages={pages} us={}",
+        receipt.replacements[0].rows,
         timer.elapsed().as_micros()
     );
 }
