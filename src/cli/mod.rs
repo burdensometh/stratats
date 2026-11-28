@@ -14,6 +14,7 @@ const HELP: &str = "StrataTS\n\
   stratats append STORE BATCH-TSV|-\n\
   stratats flush STORE\n\
   stratats query STORE raw|window|explain START END [metric=NAME] [k=VALUE|k!=VALUE|exists:k|missing:k ...]\n\
+  stratats query STORE activity START END LABEL [metric=NAME] [k=VALUE|k!=VALUE|exists:k|missing:k ...]\n\
   stratats plan STORE NOW\n\
   stratats tick STORE [NOW]\n\
   stratats inspect STORE\n\
@@ -50,12 +51,22 @@ pub fn run(args: Vec<String>) -> Result<()> {
         ["query", path, mode, start, end, selectors @ ..] => {
             let engine = Engine::open(path)?;
             let span = Span::new(integer(start)?, integer(end)?)?;
-            let options = select(selectors)?;
             match *mode {
-                "raw" => output::raw(&engine.scan_raw(span, &options)?),
-                "window" => output::windows(&engine.run_window(span, &options)?),
-                "explain" => output::explain(&engine.explain_window(span, &options)?),
-                _ => return Err(invalid("expected raw, window or explain")),
+                "raw" => output::raw(&engine.scan_raw(span, &select(selectors)?)?),
+                "window" => output::windows(&engine.run_window(span, &select(selectors)?)?),
+                "explain" => output::explain(&engine.explain_window(span, &select(selectors)?)?),
+                "activity" => {
+                    let Some((name, filters)) = selectors.split_first() else {
+                        return Err(invalid("activity expects a label name before selectors"));
+                    };
+                    let options = select(filters)?;
+                    output::activity(&engine.label_activity(
+                        span,
+                        &options,
+                        &selector_name(name)?,
+                    )?)
+                }
+                _ => return Err(invalid("expected raw, window, explain or activity")),
             }
         }
         ["plan", path, now] => {

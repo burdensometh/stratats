@@ -91,33 +91,27 @@ pub(crate) fn raw_segments(view: &RetentionView, span: Span) -> Vec<CoverageSpan
         .collect()
 }
 
-pub(crate) fn make_plan(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CoverageLayout {
+    pub raw: Option<Span>,
+    pub buckets: Vec<PlannedBucket>,
+    pub raw_candidates: Vec<BlockId>,
+    pub rollup_candidates: Vec<BlockId>,
+}
+
+pub(crate) fn coverage_layout(
     view: &RetentionView,
     span: Span,
-    series: Vec<Series>,
     limit: usize,
-    evidence: ReadEvidence,
-) -> Result<QueryPlan> {
+) -> Result<CoverageLayout> {
     let grid = Grid::new(span)?;
-    if grid.len > limit || series.len().saturating_mul(grid.len) > limit {
+    if grid.len > limit {
         return Err(Error::Limit("query windows"));
     }
-
     let raw = (span.end > view.raw_floor).then_some(Span {
         start: span.start.max(view.raw_floor),
         end: span.end,
     });
-    if series.is_empty() {
-        return Ok(QueryPlan {
-            request: span,
-            series,
-            buckets: Vec::new(),
-            raw,
-            raw_candidates: Vec::new(),
-            rollup_candidates: Vec::new(),
-            evidence,
-        });
-    }
     let mut archived: Vec<_> = view
         .active
         .iter()
@@ -129,7 +123,7 @@ pub(crate) fn make_plan(
         .iter()
         .map(|bucket| classify(view, &archived, bucket))
         .collect::<Vec<_>>();
-    let raw_candidates: Vec<_> = view
+    let raw_candidates = view
         .active
         .iter()
         .filter_map(|block| {
@@ -141,13 +135,44 @@ pub(crate) fn make_plan(
     rollup_candidates.sort_unstable();
     rollup_candidates.dedup();
 
+    Ok(CoverageLayout {
+        raw,
+        buckets,
+        raw_candidates,
+        rollup_candidates,
+    })
+}
+
+pub(crate) fn make_plan(
+    view: &RetentionView,
+    span: Span,
+    series: Vec<Series>,
+    limit: usize,
+    evidence: ReadEvidence,
+) -> Result<QueryPlan> {
+    let layout = coverage_layout(view, span, limit)?;
+    if series.len().saturating_mul(layout.buckets.len()) > limit {
+        return Err(Error::Limit("query windows"));
+    }
+    if series.is_empty() {
+        return Ok(QueryPlan {
+            request: span,
+            series,
+            buckets: Vec::new(),
+            raw: layout.raw,
+            raw_candidates: Vec::new(),
+            rollup_candidates: Vec::new(),
+            evidence,
+        });
+    }
+
     Ok(QueryPlan {
         request: span,
         series,
-        buckets,
-        raw,
-        raw_candidates,
-        rollup_candidates,
+        buckets: layout.buckets,
+        raw: layout.raw,
+        raw_candidates: layout.raw_candidates,
+        rollup_candidates: layout.rollup_candidates,
         evidence,
     })
 }

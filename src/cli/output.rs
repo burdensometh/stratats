@@ -3,8 +3,8 @@ use stratats::{
     manifest::StorageAudit,
     query::ReadEvidence,
     retention::DurableMaintenance,
-    AppendReceipt, Decision, FlushReceipt, Inspect, MaintenancePlan, MaintenanceReceipt, QueryPlan,
-    RawResult, Series, WindowResult,
+    ActivityResult, AppendReceipt, Decision, FlushReceipt, Inspect, MaintenancePlan,
+    MaintenanceReceipt, QueryPlan, RawResult, Series, WindowResult,
 };
 
 pub fn appended(receipt: &AppendReceipt) {
@@ -90,6 +90,27 @@ pub fn explain(result: &QueryPlan) {
             optional(bucket.block),
             optional(bucket.gap.map(|reason| reason.name()))
         );
+    }
+}
+
+pub fn activity(result: &ActivityResult) {
+    evidence(&result.evidence);
+    println!(
+        "activity name={} values={}",
+        result.name,
+        result.values.len()
+    );
+    series(&result.series);
+    for span in &result.unknown {
+        println!(
+            "unknown start={} end={} reason={}",
+            span.span.start,
+            span.span.end,
+            optional(span.gap.map(|reason| reason.name()))
+        );
+    }
+    for value in &result.values {
+        println!("value {:?} series={}", value.value, value.series);
     }
 }
 

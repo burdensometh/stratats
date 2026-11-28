@@ -12,7 +12,7 @@ use crate::{
         self, Artifact, Clock, FaultInjector, FaultPoint, NoFault, RetentionView, StorageAudit,
         Store, SystemClock, View,
     },
-    query::{self, QueryOptions, QueryPlan, RawResult, WindowResult},
+    query::{self, ActivityResult, QueryOptions, QueryPlan, RawResult, WindowResult},
     retention::{
         self, Decision, DurableMaintenance, MaintenancePlan, MaintenanceReceipt,
         PreparedMaintenance,
@@ -221,6 +221,15 @@ impl Engine {
 
     pub fn explain_window(&self, span: Span, options: &QueryOptions) -> Result<QueryPlan> {
         self.pin_view()?.explain_window(span, options)
+    }
+
+    pub fn label_activity(
+        &self,
+        span: Span,
+        options: &QueryOptions,
+        name: &str,
+    ) -> Result<ActivityResult> {
+        self.pin_view()?.label_activity(span, options, name)
     }
 
     pub fn freeze_prefix(&self) -> Result<FlushPlan> {
@@ -530,6 +539,15 @@ impl Snapshot {
 
     pub fn run_window(&self, span: Span, options: &QueryOptions) -> Result<WindowResult> {
         query::windows(self, span, options)
+    }
+
+    pub fn label_activity(
+        &self,
+        span: Span,
+        options: &QueryOptions,
+        name: &str,
+    ) -> Result<ActivityResult> {
+        query::activity(self, span, options, name)
     }
 }
 

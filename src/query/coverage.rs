@@ -89,6 +89,21 @@ pub struct Window {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValueActivity {
+    pub value: String,
+    pub series: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityResult {
+    pub series: Vec<Series>,
+    pub name: String,
+    pub values: Vec<ValueActivity>,
+    pub unknown: Vec<CoverageSpan>,
+    pub evidence: ReadEvidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowResult {
     pub series: Vec<Series>,
     pub windows: Vec<Window>,

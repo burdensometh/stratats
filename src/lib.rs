@@ -17,7 +17,8 @@ pub use error::{Error, Result};
 pub use ingest::{Input, Sample, Stamp};
 pub use manifest::{Clock, FaultInjector, FaultPoint, SystemClock};
 pub use query::{
-    Coverage, Gap, Predicate, QueryOptions, QueryPlan, RawResult, Window, WindowResult,
+    ActivityResult, Coverage, Gap, Predicate, QueryOptions, QueryPlan, RawResult, ValueActivity,
+    Window, WindowResult,
 };
 pub use retention::{
     Decision, MaintenancePlan, MaintenanceReceipt, MaintenanceWork, PreparedMaintenance, Stop,

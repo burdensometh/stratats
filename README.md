@@ -25,12 +25,13 @@ target/debug/stratats plan var/data 60000
 target/debug/stratats tick var/data 60000
 target/debug/stratats query var/data window -20000 20000 metric=reading site=north
 target/debug/stratats query var/data explain -20000 20000 metric=reading site=north
+target/debug/stratats query var/data activity -20000 20000 site metric=reading
 target/debug/stratats inspect var/data
 target/debug/stratats audit var/data
 target/debug/stratats collect var/data
 ```
 
-Batch TSV columns are time, value, metric, and optional `name=value` labels. Input may be read from standard input using `-`. A query can combine metric, `name=value`, `name!=value`, `exists:name` and `missing:name` filters. A missing label satisfies only the missing predicate. An empty label value remains a present value. Queries return stable series IDs and time order.
+Batch TSV columns are time, value, metric, and optional `name=value` labels. Input may be read from standard input using `-`. A query can combine metric, `name=value`, `name!=value`, `exists:name` and `missing:name` filters. A missing label satisfies only the missing predicate. An empty label value remains a present value. Queries return stable series IDs and time order. The `activity` query takes a label name and reports, for each value, how many distinct selected series provably have a sample in the requested range. An explicit empty value forms its own group while series missing the label join none. A series with samples in both the raw and rollup tiers counts once, and covered buckets without samples contribute nothing. Parts of the range without proven coverage are reported as unknown while the proven counts are still returned.
 
 The configuration defines the earliest managed time (a 60-second boundary) and the two TTLs. Set `history_start` to a boundary near the first managed sample when following wall-clock time. `tick STORE` uses the system clock and `tick STORE NOW` accepts a fixed time for replay. Maintenance advances at most `max_tiles` per invocation and records where it stopped. Configuration is persisted on creation.
 
