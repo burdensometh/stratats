@@ -94,8 +94,8 @@ fn foreign_manifest_and_missing_live_block_are_rejected() {
         Engine::create(&b, conf()).unwrap();
     }
     fs::copy(
-        a.join("MANIFEST.0000000000000000.v1"),
-        b.join("MANIFEST.0000000000000000.v1"),
+        a.join("MANIFEST.0000000000000000.v2"),
+        b.join("MANIFEST.0000000000000000.v2"),
     )
     .unwrap();
     assert!(matches!(Engine::open(&b), Err(Error::Corrupt { file, .. }) if file == "CURRENT"));

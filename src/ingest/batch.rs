@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    series::{Catalog, Series},
+    series::{Catalog, Limits, Series},
     time::sample_time,
     wire::{Decode, Encode},
     Error, Result, SeriesId, SeriesKey,
@@ -82,7 +82,7 @@ impl Batch {
         inputs: Vec<Input>,
         catalog: &Catalog,
         floor: i64,
-        limits: (usize, usize),
+        limits: (usize, Limits),
     ) -> Result<Self> {
         if inputs.is_empty() || inputs.len() > limits.0 {
             return Err(Error::Limit("batch samples"));

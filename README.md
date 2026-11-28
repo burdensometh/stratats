@@ -36,7 +36,7 @@ The configuration defines the earliest managed time (a 60-second boundary) and t
 
 ## Storage and visibility
 
-- Each accepted batch synchronizes one WAL frame, then publishes its series additions and samples together. The newest `(batch_seq, ordinal)` wins for the same series and millisecond. The entire batch is validated before append. Repeated calls create new batch sequences.
+- Each accepted batch synchronizes one WAL frame, then publishes its series additions and samples together. The newest `(batch_seq, ordinal)` wins for the same series and millisecond. The entire batch is validated before append. Repeated calls create new batch sequences. Both the global series cap and the independent per-metric quota are checked before append, counting each batch's pending additions, so an over-quota batch leaves existing samples and the WAL untouched.
 - `Engine::freeze_prefix` captures a series catalog, head and generation. `publish_flush` installs that prefix after checking its generation. Concurrent writes stay in the WAL suffix and can supersede its rows. The original suffix frame bytes are preserved when trimming.
 - A fixed `Snapshot` holds a shared reference to the manifest generation, its head and catalog, and the database lease. Snapshot users who start reading physical blocks after a publication still see their old generation. Collection removes unreachable retired or orphaned block files.
 - Raw expiry advances on complete 60-second boundaries. A retained portion of the expiring range gets a rollup coverage record even when every bucket is empty. Retention verifies raw inputs before publication and rejects a plan when newer writes touch retiring tiles. Its coarse retention frontier and raw frontier are monotonic.
@@ -50,10 +50,12 @@ All binary numbers are little-endian. Strings are UTF-8 with u32 lengths. Curren
 | File | v1 contents |
 | --- | --- |
 | `CURRENT` | `STSCUR01`, store identity, generation, checksum |
-| `MANIFEST.<gen>.v1` | `STSMANI1`, limits and TTL policy, two frontiers, WAL prefix, stable series catalog, active and retired block identities, optional maintenance receipt, checksum |
+| `MANIFEST.<gen>.v2` | `STSMANI2`, limits (including the per-metric series quota) and TTL policy, two frontiers, WAL prefix, stable series catalog, active and retired block identities, optional maintenance receipt, checksum |
 | `wal.v1` | `STSWAL01`, store identity, then framed batches including declarations and per-sample ordinals |
 | `raw-<id>.blk.v1` | `STSBLOCK` v1, extent, source sequence, checksummed pages of canonical winners |
 | `rollup-<id>.blk.v1` | `STSBLOCK` v1, coverage extent, source sequence, checksummed pages of nonempty statistics |
+
+Stores written by earlier builds keep their `MANIFEST.<gen>.v1` files (`STSMANI1`), which remain readable: the global series limit doubles as the per-metric quota until the next publication writes a v2 manifest. The configuration adds `max_series_per_metric`, an independent per-metric admission quota that can never exceed `max_series`. A batch that would exceed either limit is rejected as a whole, including samples aimed at series that already exist, so an over-quota mixed batch never updates existing sampling.
 
 Finite test stores under `fixtures/v1` are produced with the normal native entry points. `tail` has unflushed writes, `overlap` contains intersecting older and late blocks, and `hybrid` includes both tiers and a proved empty bucket. Regenerate equivalent stores with `bash demo/build-fixtures.sh target/debug/stratats var/fixtures`. Fresh database identities differ across generations of fixtures.
 

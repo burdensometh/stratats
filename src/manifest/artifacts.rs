@@ -100,7 +100,10 @@ fn is_staging_name(name: &str) -> bool {
 }
 
 fn generation_name(name: &str) -> Option<u64> {
-    let number = name.strip_prefix("MANIFEST.")?.strip_suffix(".v1")?;
+    let number = name.strip_prefix("MANIFEST.")?;
+    let number = number
+        .strip_suffix(".v2")
+        .or_else(|| number.strip_suffix(".v1"))?;
     let generation = u64::from_str_radix(number, 16).ok()?;
     (format!("{generation:016x}") == number).then_some(generation)
 }

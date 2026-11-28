@@ -8,6 +8,7 @@ fn insertion_and_canonical_keys_are_atomic() {
     let d = Dir::new();
     let cfg = Config {
         max_series: 2,
+        max_series_per_metric: 2,
         ..conf()
     };
     let engine = Engine::create(d.store(), cfg).unwrap();

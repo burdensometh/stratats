@@ -45,7 +45,7 @@ fn orphaned_manifest_is_collectible_but_the_prior_published_generation_remains()
             .collect::<Vec<_>>(),
         [ArtifactKind::Staged, ArtifactKind::UnpublishedManifest]
     );
-    assert!(path.join("MANIFEST.0000000000000000.v1").is_file());
+    assert!(path.join("MANIFEST.0000000000000000.v2").is_file());
     assert!(path.join("customer-notes.txt").is_file());
     assert!(store.collect_artifacts().unwrap().is_empty());
     drop(store);
@@ -62,7 +62,7 @@ fn orphaned_manifest_is_collectible_but_the_prior_published_generation_remains()
     store.flush().unwrap();
     assert_eq!(store.inspect_view().unwrap().prior_manifest_count, 1);
     assert!(store.collect_artifacts().unwrap().is_empty());
-    assert!(path.join("MANIFEST.0000000000000000.v1").is_file());
+    assert!(path.join("MANIFEST.0000000000000000.v2").is_file());
 }
 
 #[test]

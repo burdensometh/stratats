@@ -40,6 +40,7 @@ pub struct Config {
     pub policy: Policy,
     pub max_batch: usize,
     pub max_series: usize,
+    pub max_series_per_metric: usize,
     pub max_tiles: usize,
     pub max_result: usize,
 }
@@ -51,6 +52,7 @@ impl Default for Config {
             policy: Policy::default(),
             max_batch: 4096,
             max_series: 250_000,
+            max_series_per_metric: 250_000,
             max_tiles: 64,
             max_result: 100_000,
         }
@@ -96,6 +98,7 @@ impl Config {
                 "rollup_ttl_ms" => config.policy.rollup_ttl_ms = value,
                 "max_batch" => config.max_batch = positive()?,
                 "max_series" => config.max_series = positive()?,
+                "max_series_per_metric" => config.max_series_per_metric = positive()?,
                 "max_tiles" => config.max_tiles = positive()?,
                 "max_result" => config.max_result = positive()?,
                 _ => return Err(error()),
@@ -115,11 +118,38 @@ impl Config {
         }
         if !(1..=65_536).contains(&self.max_batch)
             || !(1..=1_000_000).contains(&self.max_series)
+            || !(1..=1_000_000).contains(&self.max_series_per_metric)
+            || self.max_series_per_metric > self.max_series
             || !(1..=4_096).contains(&self.max_tiles)
             || !(1..=1_000_000).contains(&self.max_result)
         {
             return Err(Error::Invalid("invalid engine limits".to_owned()));
         }
         self.policy.validate()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_per_metric_quota() {
+        let config =
+            Config::parse("history_start = 0\nmax_series = 100\nmax_series_per_metric = 7\n")
+                .unwrap();
+        assert_eq!(config.max_series, 100);
+        assert_eq!(config.max_series_per_metric, 7);
+    }
+
+    #[test]
+    fn rejects_per_metric_quota_above_global_limit() {
+        let config = Config {
+            history_start: 0,
+            max_series: 5,
+            max_series_per_metric: 6,
+            ..Config::default()
+        };
+        assert!(matches!(config.validate(), Err(Error::Invalid(_))));
     }
 }

@@ -17,7 +17,7 @@ use crate::{
         self, Decision, DurableMaintenance, MaintenancePlan, MaintenanceReceipt,
         PreparedMaintenance,
     },
-    series::Catalog,
+    series::{Catalog, Limits},
     Config, Error, Input, Result, Span,
 };
 
@@ -137,15 +137,22 @@ impl Engine {
         let journal = Journal::open(&store.dir, view.store);
         let replay = journal.replay_tail(view.state.covered_sequence, |batch, offset| {
             batch.validate_replay(&catalog, view.state.history_start, WAL_FILE, offset)?;
-            if catalog.len().saturating_add(batch.catalog.len()) > view.config.max_series
-                || batch.samples.len() > view.config.max_batch
-            {
+            let limits = Limits {
+                total: view.config.max_series,
+                per_metric: view.config.max_series_per_metric,
+            };
+            if batch.samples.len() > view.config.max_batch {
                 return Err(Error::corrupt(
                     WAL_FILE,
                     offset,
                     "WAL batch exceeded durable database limits",
                 ));
             }
+            catalog
+                .check_replay_limits(&batch.catalog, limits)
+                .map_err(|err| {
+                    Error::corrupt(WAL_FILE, offset, format!("durable database limits: {err}"))
+                })?;
             apply_batch(&mut catalog, &mut head, batch, view.state.raw_floor);
             Ok(())
         })?;
@@ -175,7 +182,13 @@ impl Engine {
             inputs,
             &state.catalog,
             floor,
-            (config.max_batch, config.max_series),
+            (
+                config.max_batch,
+                Limits {
+                    total: config.max_series,
+                    per_metric: config.max_series_per_metric,
+                },
+            ),
         )?;
         if let Err(error) = self.journal.append(&batch) {
             if matches!(error, Error::Io { .. }) {

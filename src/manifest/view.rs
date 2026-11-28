@@ -8,7 +8,8 @@ use crate::{
     Config, Error, Result, TILE_MS,
 };
 
-const MAGIC: &[u8; 8] = b"STSMANI1";
+const MAGIC: &[u8; 8] = b"STSMANI2";
+const MAGIC_V1: &[u8; 8] = b"STSMANI1";
 const RECEIPT: &[u8; 8] = b"STSTICK1";
 const MAX_BLOCKS: usize = 1_000_000;
 
@@ -96,6 +97,7 @@ impl View {
         data.i64(self.config.policy.rollup_ttl_ms);
         data.count(self.config.max_batch)?;
         data.count(self.config.max_series)?;
+        data.count(self.config.max_series_per_metric)?;
         data.count(self.config.max_tiles)?;
         data.count(self.config.max_result)?;
         data.i64(self.state.raw_floor);
@@ -126,20 +128,38 @@ impl View {
     pub fn decode(file: &str, bytes: &[u8]) -> Result<Self> {
         let body = wire::checked_body(bytes, file)?;
         let mut data = Decode::new(body, file, 0);
-        data.magic(MAGIC)?;
+        // v1 manifests remain readable: they predate the per-metric quota, so
+        // their global series limit doubles as the per-metric limit.
+        let version = if data.magic(MAGIC).is_ok() {
+            2
+        } else {
+            data = Decode::new(body, file, 0);
+            data.magic(MAGIC_V1)?;
+            1
+        };
         let store = data.u64()?;
         let generation = data.u64()?;
         let history_start = data.i64()?;
         let raw_ttl_ms = data.i64()?;
         let rollup_ttl_ms = data.i64()?;
+        let max_batch = data.count(65_536)?;
+        let max_series = data.count(1_000_000)?;
+        // v1 manifests predate the per-metric quota, so the global limit
+        // doubles as the per-metric limit when reading them.
+        let max_series_per_metric = if version == 2 {
+            data.count(1_000_000)?
+        } else {
+            max_series
+        };
         let config = Config {
             history_start,
             policy: crate::Policy {
                 raw_ttl_ms,
                 rollup_ttl_ms,
             },
-            max_batch: data.count(65_536)?,
-            max_series: data.count(1_000_000)?,
+            max_batch,
+            max_series,
+            max_series_per_metric,
             max_tiles: data.count(4_096)?,
             max_result: data.count(1_000_000)?,
         };

@@ -4,6 +4,7 @@ mod key;
 
 pub use audit::{CatalogAudit, LabelAudit};
 pub use catalog::Catalog;
+pub(crate) use catalog::Limits;
 pub use key::{Series, SeriesId, SeriesKey};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

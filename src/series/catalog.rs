@@ -8,6 +8,15 @@ use crate::{
 
 pub(crate) const MAX_SERIES: usize = 1_000_000;
 
+/// Series admission limits shared by live appends and WAL replay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Limits {
+    /// Maximum number of series across every metric.
+    pub total: usize,
+    /// Maximum number of series allowed under a single metric.
+    pub per_metric: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
     pub(super) ids: BTreeMap<SeriesKey, SeriesId>,
@@ -46,12 +55,15 @@ impl Catalog {
                 .all(|(&id, key)| self.key(id) == Some(key))
     }
 
-    pub fn resolve_or_allocate(
+    pub(crate) fn resolve_or_allocate(
         &self,
         inputs: impl IntoIterator<Item = SeriesKey>,
-        max_series: usize,
+        limits: Limits,
     ) -> Result<(Vec<SeriesId>, Vec<Series>)> {
         let mut pending = BTreeMap::new();
+        // New series counted per metric inside this batch, so a mixed batch
+        // cannot spend the last slot on one metric and then overflow another.
+        let mut pending_per_metric = BTreeMap::new();
         let mut additions = Vec::new();
         let mut ids = Vec::new();
         let mut highest = self.highest();
@@ -61,15 +73,49 @@ impl Catalog {
                 ids.push(id);
                 continue;
             }
-            if self.len().saturating_add(additions.len()) >= max_series {
+            if self.len().saturating_add(additions.len()) >= limits.total {
                 return Err(Error::Limit("series count"));
+            }
+            let metric_count = self.metrics.get(key.metric()).map_or(0, BTreeSet::len)
+                + pending_per_metric.get(key.metric()).copied().unwrap_or(0);
+            if metric_count >= limits.per_metric {
+                return Err(Error::Limit("series count per metric"));
             }
             highest = highest.checked_add(1).ok_or(Error::Limit("series ID"))?;
             ids.push(highest);
             pending.insert(key.clone(), highest);
+            *pending_per_metric
+                .entry(key.metric().to_owned())
+                .or_insert(0) += 1;
             additions.push(Series { id: highest, key });
         }
         Ok((ids, additions))
+    }
+
+    /// Verifies that a replayed batch's declarations still fit the configured
+    /// limits against the catalog recovered so far.
+    pub(crate) fn check_replay_limits(&self, batch: &[Series], limits: Limits) -> Result<()> {
+        if self.len().saturating_add(batch.len()) > limits.total {
+            return Err(Error::Limit("series count"));
+        }
+        let mut additions_per_metric = BTreeMap::new();
+        for series in batch {
+            let count = self
+                .metrics
+                .get(series.key.metric())
+                .map_or(0, BTreeSet::len)
+                + additions_per_metric
+                    .get(series.key.metric())
+                    .copied()
+                    .unwrap_or(0);
+            if count >= limits.per_metric {
+                return Err(Error::Limit("series count per metric"));
+            }
+            *additions_per_metric
+                .entry(series.key.metric().to_owned())
+                .or_insert(0) += 1;
+        }
+        Ok(())
     }
 
     pub(crate) fn install(&mut self, series: Series) {

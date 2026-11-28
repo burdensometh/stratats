@@ -91,16 +91,19 @@ impl Store {
         let generation = current.u64()?;
         current.end()?;
         let name = manifest_name(generation);
-        let data = wire::bounded_read(&self.dir.join(&name), MAX_FILE)?;
+        let data = match wire::bounded_read(&self.dir.join(&name), MAX_FILE) {
+            Ok(data) => data,
+            // v1 stores keep their original manifest file names.
+            Err(Error::Io { .. }) => {
+                let legacy = legacy_manifest_name(generation);
+                let data = wire::bounded_read(&self.dir.join(&legacy), MAX_FILE)?;
+                let view = View::decode(&legacy, &data)?;
+                return verify_current(view, store, generation);
+            }
+            Err(err) => return Err(err),
+        };
         let view = View::decode(&name, &data)?;
-        if view.store != store || view.state.generation != generation {
-            return Err(Error::corrupt(
-                CURRENT,
-                0,
-                "manifest does not match CURRENT",
-            ));
-        }
-        Ok(view)
+        verify_current(view, store, generation)
     }
 
     pub fn validate_blocks(&self, view: &View, catalog: &Catalog, high: u64) -> Result<()> {
@@ -142,5 +145,20 @@ impl Store {
 }
 
 fn manifest_name(generation: u64) -> String {
+    format!("MANIFEST.{generation:016x}.v2")
+}
+
+fn legacy_manifest_name(generation: u64) -> String {
     format!("MANIFEST.{generation:016x}.v1")
+}
+
+fn verify_current(view: View, store: u64, generation: u64) -> Result<View> {
+    if view.store != store || view.state.generation != generation {
+        return Err(Error::corrupt(
+            CURRENT,
+            0,
+            "manifest does not match CURRENT",
+        ));
+    }
+    Ok(view)
 }
