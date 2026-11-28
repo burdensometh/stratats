@@ -24,6 +24,8 @@ target/debug/stratats query var/data raw -20000 20000 metric=reading site=north
 target/debug/stratats plan var/data 60000
 target/debug/stratats tick var/data 60000
 target/debug/stratats query var/data window -20000 20000 metric=reading site=north
+target/debug/stratats query var/data coarse120 -20000 20000 metric=reading site=north
+target/debug/stratats query var/data coarse300 -20000 20000 metric=reading site=north
 target/debug/stratats query var/data explain -20000 20000 metric=reading site=north
 target/debug/stratats inspect var/data
 target/debug/stratats audit var/data
@@ -41,6 +43,7 @@ The configuration defines the earliest managed time (a 60-second boundary) and t
 - A fixed `Snapshot` holds a shared reference to the manifest generation, its head and catalog, and the database lease. Snapshot users who start reading physical blocks after a publication still see their old generation. Collection removes unreachable retired or orphaned block files.
 - Raw expiry advances on complete 60-second boundaries. A retained portion of the expiring range gets a rollup coverage record even when every bucket is empty. Retention verifies raw inputs before publication and rejects a plan when newer writes touch retiring tiles. Its coarse retention frontier and raw frontier are monotonic.
 - The raw scan reports intervals outside raw coverage. The window operation reports exact count, i128 sum and extrema for each 10-second bucket and series. Recent partial buckets use raw rows. A partial archived bucket is explicitly uncovered. Empty covered buckets have zero count and no extrema. `explain` returns metadata-only evidence including per-bucket tier, candidate blocks and uncovered reason.
+- A coarse query composes UTC-aligned 120-second (`coarse120`) or 300-second (`coarse300`) windows exactly once from retained 10-second statistics plus residual raw rows. It aligns the grid to the wall-clock width, then splits each window into its 10-second parts: parts at or above the raw frontier read raw rows, retained parts read their statistics, and a proven empty retained part counts zero. A residual raw block that still overlaps the retired range is only ever read at or above `raw_floor`, so a time interval is never counted twice and the publication frontier is respected. Any part without a proof — before history, expired, clipped by the request, or missing a retained cover — is named in `parts` with its `Gap`, and the whole window is `complete=false` with `stats=None`. A window mixing both tiers reports `mixed`; `explain-coarse120`/`explain-coarse300` return the same composition without reading payloads.
 - After append durability or CURRENT installation has an uncertain outcome, an injected failure can require reopening. Recovery uses only CURRENT, referenced active blocks and the WAL suffix. The latest successful maintenance receipt stays in the manifest and can be audited after reopening. The audit checks the current pointer and physical contents, then emits retained coverage and its source evidence. An incomplete final WAL frame is repaired after active storage is validated, while a complete invalid frame is located and reported. The parent of an interrupted command should inspect or reopen to establish the observed state.
 
 ## Native v1 formats

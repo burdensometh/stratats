@@ -7,13 +7,16 @@ use std::{
     io::{self, Read},
     path::Path,
 };
-use stratats::{Config, Engine, Error, Predicate, QueryOptions, Result, Span};
+use stratats::{
+    Config, Engine, Error, Predicate, QueryOptions, Result, Span, COARSE_120S, COARSE_300S,
+};
 
 const HELP: &str = "StrataTS\n\
   stratats init STORE [CONFIG]\n\
   stratats append STORE BATCH-TSV|-\n\
   stratats flush STORE\n\
   stratats query STORE raw|window|explain START END [metric=NAME] [k=VALUE|k!=VALUE|exists:k|missing:k ...]\n\
+  stratats query STORE coarse120|coarse300|explain-coarse120|explain-coarse300 START END [selectors ...]\n\
   stratats plan STORE NOW\n\
   stratats tick STORE [NOW]\n\
   stratats inspect STORE\n\
@@ -55,7 +58,23 @@ pub fn run(args: Vec<String>) -> Result<()> {
                 "raw" => output::raw(&engine.scan_raw(span, &options)?),
                 "window" => output::windows(&engine.run_window(span, &options)?),
                 "explain" => output::explain(&engine.explain_window(span, &options)?),
-                _ => return Err(invalid("expected raw, window or explain")),
+                "coarse120" | "coarse-120" | "coarse" => {
+                    output::coarse(&engine.run_coarse(span, COARSE_120S, &options)?)
+                }
+                "coarse300" | "coarse-300" => {
+                    output::coarse(&engine.run_coarse(span, COARSE_300S, &options)?)
+                }
+                "explain-coarse120" | "explain-coarse" => {
+                    output::explain_coarse(&engine.explain_coarse(span, COARSE_120S, &options)?)
+                }
+                "explain-coarse300" => {
+                    output::explain_coarse(&engine.explain_coarse(span, COARSE_300S, &options)?)
+                }
+                _ => {
+                    return Err(invalid(
+                        "expected raw, window, explain, coarse120, coarse300, explain-coarse120 or explain-coarse300",
+                    ))
+                }
             }
         }
         ["plan", path, now] => {

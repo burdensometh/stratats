@@ -7,6 +7,8 @@ use crate::{
 pub enum Coverage {
     Raw,
     Rollup,
+    /// A coarse window that composes both raw samples and retained statistics.
+    Mixed,
     Uncovered,
 }
 
@@ -15,6 +17,7 @@ impl Coverage {
         match self {
             Self::Raw => "raw",
             Self::Rollup => "rollup",
+            Self::Mixed => "mixed",
             Self::Uncovered => "uncovered",
         }
     }

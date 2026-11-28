@@ -17,7 +17,10 @@ pub use error::{Error, Result};
 pub use ingest::{Input, Sample, Stamp};
 pub use manifest::{Clock, FaultInjector, FaultPoint, SystemClock};
 pub use query::{
-    Coverage, Gap, Predicate, QueryOptions, QueryPlan, RawResult, Window, WindowResult,
+    normalize_width as normalize_coarse_width, validate_width as validate_coarse_width, CoarsePart,
+    CoarsePlan, CoarseResult, CoarseWindow, Coverage, Gap, PlannedCoarseWindow, Predicate,
+    QueryOptions, QueryPlan, RawResult, Window, WindowResult, COARSE_120S, COARSE_300S,
+    COARSE_WIDTHS,
 };
 pub use retention::{
     Decision, MaintenancePlan, MaintenanceReceipt, MaintenanceWork, PreparedMaintenance, Stop,

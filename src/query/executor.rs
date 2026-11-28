@@ -110,6 +110,13 @@ pub(crate) fn windows(
             let stats = match bucket.tier {
                 Coverage::Raw => Some(recent.remove(&key).unwrap_or_default()),
                 Coverage::Rollup => Some(archive.remove(&key).unwrap_or_default()),
+                Coverage::Mixed => {
+                    return Err(Error::corrupt(
+                        "window query",
+                        0,
+                        "single 10-second bucket cannot mix tiers",
+                    ))
+                }
                 Coverage::Uncovered => None,
             };
             windows.push(Window {
@@ -130,7 +137,7 @@ pub(crate) fn windows(
     })
 }
 
-fn selected(
+pub(crate) fn selected(
     snapshot: &Snapshot,
     options: &QueryOptions,
 ) -> (Vec<Series>, BTreeSet<SeriesId>, ReadEvidence) {
@@ -147,7 +154,7 @@ fn selected(
     (series, ids, evidence)
 }
 
-fn load_archive(
+pub(crate) fn load_archive(
     snapshot: &Snapshot,
     span: Span,
     series: &BTreeSet<SeriesId>,

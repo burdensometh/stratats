@@ -12,7 +12,7 @@ use crate::{
         self, Artifact, Clock, FaultInjector, FaultPoint, NoFault, RetentionView, StorageAudit,
         Store, SystemClock, View,
     },
-    query::{self, QueryOptions, QueryPlan, RawResult, WindowResult},
+    query::{self, CoarsePlan, CoarseResult, QueryOptions, QueryPlan, RawResult, WindowResult},
     retention::{
         self, Decision, DurableMaintenance, MaintenancePlan, MaintenanceReceipt,
         PreparedMaintenance,
@@ -221,6 +221,32 @@ impl Engine {
 
     pub fn explain_window(&self, span: Span, options: &QueryOptions) -> Result<QueryPlan> {
         self.pin_view()?.explain_window(span, options)
+    }
+
+    pub fn run_coarse(
+        &self,
+        span: Span,
+        width: i64,
+        options: &QueryOptions,
+    ) -> Result<CoarseResult> {
+        self.pin_view()?.run_coarse(span, width, options)
+    }
+
+    pub fn explain_coarse(
+        &self,
+        span: Span,
+        width: i64,
+        options: &QueryOptions,
+    ) -> Result<CoarsePlan> {
+        self.pin_view()?.explain_coarse(span, width, options)
+    }
+
+    pub fn run_coarse_120(&self, span: Span, options: &QueryOptions) -> Result<CoarseResult> {
+        self.run_coarse(span, crate::query::COARSE_120S, options)
+    }
+
+    pub fn run_coarse_300(&self, span: Span, options: &QueryOptions) -> Result<CoarseResult> {
+        self.run_coarse(span, crate::query::COARSE_300S, options)
     }
 
     pub fn freeze_prefix(&self) -> Result<FlushPlan> {
@@ -530,6 +556,32 @@ impl Snapshot {
 
     pub fn run_window(&self, span: Span, options: &QueryOptions) -> Result<WindowResult> {
         query::windows(self, span, options)
+    }
+
+    pub fn explain_coarse(
+        &self,
+        span: Span,
+        width: i64,
+        options: &QueryOptions,
+    ) -> Result<CoarsePlan> {
+        query::explain_coarse(self, span, width, options)
+    }
+
+    pub fn run_coarse(
+        &self,
+        span: Span,
+        width: i64,
+        options: &QueryOptions,
+    ) -> Result<CoarseResult> {
+        query::coarse(self, span, width, options)
+    }
+
+    pub fn run_coarse_120(&self, span: Span, options: &QueryOptions) -> Result<CoarseResult> {
+        self.run_coarse(span, crate::query::COARSE_120S, options)
+    }
+
+    pub fn run_coarse_300(&self, span: Span, options: &QueryOptions) -> Result<CoarseResult> {
+        self.run_coarse(span, crate::query::COARSE_300S, options)
     }
 }
 

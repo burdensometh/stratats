@@ -3,8 +3,8 @@ use stratats::{
     manifest::StorageAudit,
     query::ReadEvidence,
     retention::DurableMaintenance,
-    AppendReceipt, Decision, FlushReceipt, Inspect, MaintenancePlan, MaintenanceReceipt, QueryPlan,
-    RawResult, Series, WindowResult,
+    AppendReceipt, CoarsePlan, CoarseResult, Decision, FlushReceipt, Inspect, MaintenancePlan,
+    MaintenanceReceipt, QueryPlan, RawResult, Series, WindowResult,
 };
 
 pub fn appended(receipt: &AppendReceipt) {
@@ -90,6 +90,70 @@ pub fn explain(result: &QueryPlan) {
             optional(bucket.block),
             optional(bucket.gap.map(|reason| reason.name()))
         );
+    }
+}
+
+pub fn coarse(result: &CoarseResult) {
+    evidence(&result.evidence);
+    series(&result.series);
+    for window in &result.windows {
+        print!(
+            "coarse series={} grid={} width={} start={} end={} tier={} complete={} blocks={:?}",
+            window.series,
+            window.bucket_start,
+            window.width,
+            window.span.start,
+            window.span.end,
+            window.coverage.name(),
+            window.complete,
+            window.blocks
+        );
+        if let Some(stats) = window.stats {
+            println!(
+                " count={} sum={} min={} max={}",
+                stats.count,
+                stats.sum,
+                optional(stats.min),
+                optional(stats.max)
+            );
+        } else {
+            println!(" count=null sum=null min=null max=null");
+        }
+        for part in &window.parts {
+            println!(
+                "  part start={} end={} tier={} block={} reason={}",
+                part.span.start,
+                part.span.end,
+                part.coverage.name(),
+                optional(part.block),
+                optional(part.gap.map(|reason| reason.name()))
+            );
+        }
+    }
+}
+
+pub fn explain_coarse(result: &CoarsePlan) {
+    evidence(&result.evidence);
+    println!(
+        "coarse_candidates width={} raw={:?} rollup={:?}",
+        result.width, result.raw_candidates, result.rollup_candidates
+    );
+    series(&result.series);
+    for window in &result.windows {
+        println!(
+            "coarse_select series={} grid={} width={} start={} end={}",
+            window.series, window.bucket_start, window.width, window.span.start, window.span.end
+        );
+        for part in &window.parts {
+            println!(
+                "  part start={} end={} tier={} block={} reason={}",
+                part.span.start,
+                part.span.end,
+                part.coverage.name(),
+                optional(part.block),
+                optional(part.gap.map(|reason| reason.name()))
+            );
+        }
     }
 }
 
