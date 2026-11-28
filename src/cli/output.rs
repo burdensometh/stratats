@@ -270,12 +270,13 @@ fn evidence(evidence: &ReadEvidence) {
         evidence.bytes
     );
     println!(
-        "raw_merge decoded={} disk={} head={} winners={} shadowed={}",
+        "raw_merge decoded={} disk={} head={} winners={} shadowed={} peak_candidates={}",
         evidence.decoded_raw,
         evidence.eligible_raw,
         evidence.eligible_head,
         evidence.winner_count,
         evidence.shadowed_versions,
+        evidence.peak_candidates,
     );
 }
 

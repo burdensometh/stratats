@@ -67,6 +67,9 @@ pub struct ReadEvidence {
     pub eligible_head: usize,
     pub winner_count: usize,
     pub shadowed_versions: usize,
+    /// Most candidate rows the fusion phase held at once, excluding each
+    /// cursor's single decoded page and the emitted result rows.
+    pub peak_candidates: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

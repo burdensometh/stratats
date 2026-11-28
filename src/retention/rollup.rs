@@ -32,7 +32,7 @@ pub(crate) fn compute_rollup(
     }
 
     let mut buckets: BTreeMap<(SeriesId, i64), Statistics> = BTreeMap::new();
-    for sample in rows.into_values() {
+    for sample in rows {
         let start = floor(sample.time, FRAME_MS);
         buckets
             .entry((sample.series, start))

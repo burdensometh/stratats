@@ -121,22 +121,24 @@ impl BlockFiles {
         }
     }
 
-    pub fn open_cursor(
+    pub(crate) fn raw_cursor<'a>(
         &self,
-        block: &BlockRef,
-        span: Span,
-        series: Option<&BTreeSet<SeriesId>>,
-    ) -> Result<RawRead> {
-        let mut result = RawRead::default();
-        self.walk_raw(block, |sample| {
-            if span.contains(sample.time) && series.is_none_or(|ids| ids.contains(&sample.series)) {
-                result.rows.push(sample);
-            }
-            Ok(())
-        })?;
-        result.pages = block.pages;
-        result.bytes = block.bytes;
-        Ok(result)
+        block: &'a BlockRef,
+        filter: Span,
+        series: Option<&'a BTreeSet<SeriesId>>,
+    ) -> Result<RawCursor<'a>> {
+        let name = block.name();
+        let path = self.dir.join(&name);
+        let pages = Pages::open(&path, name, block, self.store, Kind::Raw)?;
+        Ok(RawCursor {
+            pages: Some(pages),
+            block,
+            filter,
+            series,
+            page: Vec::new(),
+            index: 0,
+            prior: None,
+        })
     }
 
     pub fn walk_raw(
@@ -144,18 +146,11 @@ impl BlockFiles {
         block: &BlockRef,
         mut visit: impl FnMut(Sample) -> Result<()>,
     ) -> Result<()> {
-        let mut prior = None;
-        self.read(block, Kind::Raw, |input| {
-            let sample = Sample::decode(input)?;
-            if prior.is_some_and(|key| key >= sample.key())
-                || !block.span.contains(sample.time)
-                || sample.stamp.batch_seq > block.source_sequence
-            {
-                return Err(input.bad("noncanonical or out-of-range raw sample"));
-            }
-            prior = Some(sample.key());
-            visit(sample)
-        })
+        let mut cursor = self.raw_cursor(block, block.span, None)?;
+        while let Some(sample) = cursor.next_match()? {
+            visit(sample)?;
+        }
+        Ok(())
     }
 
     pub fn read_rollup(&self, block: &BlockRef) -> Result<Vec<Bucket>> {
@@ -251,9 +246,66 @@ impl BlockFiles {
     }
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct RawRead {
-    pub rows: Vec<Sample>,
-    pub pages: usize,
-    pub bytes: u64,
+/// Streams one raw block in canonical key order, decoding at most one page at
+/// a time, so overlapping blocks can be fused without buffering whole blocks.
+pub(crate) struct RawCursor<'a> {
+    pages: Option<Pages>,
+    block: &'a BlockRef,
+    filter: Span,
+    series: Option<&'a BTreeSet<SeriesId>>,
+    page: Vec<Sample>,
+    index: usize,
+    prior: Option<(SeriesId, i64)>,
+}
+
+impl RawCursor<'_> {
+    /// Returns the next sample inside the query filter, or `None` once the
+    /// block is exhausted and its trailing digest has been verified.
+    pub(crate) fn next_match(&mut self) -> Result<Option<Sample>> {
+        loop {
+            if self.index == self.page.len() && !self.refill()? {
+                return Ok(None);
+            }
+            let sample = self.page[self.index];
+            self.index += 1;
+            if self.filter.contains(sample.time)
+                && self.series.is_none_or(|ids| ids.contains(&sample.series))
+            {
+                return Ok(Some(sample));
+            }
+        }
+    }
+
+    fn refill(&mut self) -> Result<bool> {
+        self.page.clear();
+        self.index = 0;
+        let page = match self.pages.as_mut() {
+            Some(pages) => pages.next_page()?,
+            None => return Ok(false),
+        };
+        let Some(page) = page else {
+            if let Some(pages) = self.pages.take() {
+                pages.finish()?;
+            }
+            return Ok(false);
+        };
+        let block = self.block;
+        let mut prior = self.prior;
+        let mut decoded = std::mem::take(&mut self.page);
+        page.decode(|input| {
+            let sample = Sample::decode(input)?;
+            if prior.is_some_and(|key| key >= sample.key())
+                || !block.span.contains(sample.time)
+                || sample.stamp.batch_seq > block.source_sequence
+            {
+                return Err(input.bad("noncanonical or out-of-range raw sample"));
+            }
+            prior = Some(sample.key());
+            decoded.push(sample);
+            Ok(())
+        })?;
+        self.page = decoded;
+        self.prior = prior;
+        Ok(true)
+    }
 }

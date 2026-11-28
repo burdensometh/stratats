@@ -27,9 +27,7 @@ pub(crate) fn raw(snapshot: &Snapshot, span: Span, options: &QueryOptions) -> Re
             Some(&ids),
             Some(snapshot.view.config.max_result),
             &mut evidence,
-        )?
-        .into_values()
-        .collect();
+        )?;
     }
     if rows.len() > snapshot.view.config.max_result
         || series.len() > snapshot.view.config.max_result
@@ -94,7 +92,7 @@ pub(crate) fn windows(
             None,
             &mut evidence,
         )?;
-        for sample in rows.into_values() {
+        for sample in rows {
             let start = floor(sample.time, FRAME_MS);
             recent
                 .entry((sample.series, start))
