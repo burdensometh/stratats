@@ -4,32 +4,61 @@ use crate::{
     blocks::{Bucket, Statistics},
     query::merge_raw,
     time::floor,
-    Error, Result, SeriesId, Span, FRAME_MS,
+    Error, Result, SeriesId, FRAME_MS,
 };
 
-use super::{work::PreparedRollup, MaintenancePlan, MaintenanceWork};
+use super::{
+    work::PreparedClassRollup,
+    ClassDecision, MaintenancePlan,
+};
 
 pub(crate) fn compute_rollup(
     plan: &MaintenancePlan,
-    span: Span,
-    work: &MaintenanceWork,
-) -> Result<PreparedRollup> {
+    class: &ClassDecision,
+) -> Result<PreparedClassRollup> {
     let item = &plan.snapshot;
-    let mut result = PreparedRollup::empty(plan, work);
+    let span = class
+        .retiring()
+        .expect("rollup computation requires a retiring span");
+    let work = plan.work();
+    let mut result = PreparedClassRollup::empty(plan, class, &work);
+
+    // Only read raw blocks that actually carry this class's data.
+    let class_ids = item.catalog.series_in_class(&class.class);
+    let class_set = std::collections::BTreeSet::from([class.class.clone()]);
     let rows = merge_raw(
         &item.files,
         &item.head,
         &item.view.state,
         span,
+        Some(&class_ids),
+        Some(&class_set),
         None,
         None,
         &mut result.reads,
     )?;
-    if work.candidates != result.reads.blocks {
+
+    // The planned candidates for this class are the union of the per-tile
+    // raw candidates computed by MaintenancePlan::work. These already restrict
+    // to blocks that carry the class and overlap its retiring interval, so
+    // they match exactly what merge_raw is expected to open.
+    let mut planned: Vec<_> = work
+        .tiles
+        .iter()
+        .filter(|tile| tile.class == class.class)
+        .flat_map(|tile| tile.raw_candidates.iter().copied())
+        .collect();
+    planned.sort_unstable();
+    planned.dedup();
+    let mut read = result.reads.blocks.clone();
+    read.sort_unstable();
+    read.dedup();
+    if planned != read {
         return Err(Error::Invalid(
             "rollup did not read all planned block candidates".to_owned(),
         ));
     }
+    result.candidates = planned;
 
     let mut buckets: BTreeMap<(SeriesId, i64), Statistics> = BTreeMap::new();
     for sample in rows.into_values() {

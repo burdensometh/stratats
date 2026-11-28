@@ -49,6 +49,10 @@ pub struct BlockRef {
     pub bytes: u64,
     pub digest: u64,
     pub source_blocks: Vec<BlockId>,
+    /// Retention classes whose data this block carries. v1 manifests omit
+    /// this field, so decoded legacy blocks hold exactly the default class.
+    /// Sorted and deduplicated.
+    pub classes: Vec<String>,
 }
 
 impl BlockRef {
@@ -56,7 +60,12 @@ impl BlockRef {
         name(self.kind, self.id)
     }
 
+    /// v1 descriptor layout, without the class list.
     pub(crate) fn encode(&self, writer: &mut Encode) -> Result<()> {
+        self.encode_versioned(writer, false)
+    }
+
+    pub(crate) fn encode_versioned(&self, writer: &mut Encode, v2: bool) -> Result<()> {
         writer.u64(self.id);
         self.kind.encode(writer);
         writer.span(self.span);
@@ -69,10 +78,20 @@ impl BlockRef {
         for id in &self.source_blocks {
             writer.u64(*id);
         }
+        if v2 {
+            writer.count(self.classes.len())?;
+            for class in &self.classes {
+                writer.str(class)?;
+            }
+        }
         Ok(())
     }
 
     pub(crate) fn decode(reader: &mut Decode<'_>) -> Result<Self> {
+        Self::decode_versioned(reader, false)
+    }
+
+    pub(crate) fn decode_versioned(reader: &mut Decode<'_>, v2: bool) -> Result<Self> {
         let id = reader.u64()?;
         let kind = Kind::decode(reader)?;
         let span = reader.span()?;
@@ -89,12 +108,27 @@ impl BlockRef {
             }
             source_blocks.push(id);
         }
+        let mut classes = Vec::new();
+        if v2 {
+            let mut previous: Option<String> = None;
+            for _ in 0..reader.count(MAX_BLOCKS)? {
+                let class = reader.str(64)?;
+                if previous.as_deref().is_some_and(|prior| prior >= class.as_str()) {
+                    return Err(reader.bad("block class list must be sorted and unique"));
+                }
+                previous = Some(class.clone());
+                classes.push(class);
+            }
+        } else {
+            classes.push(String::new());
+        }
         if id == 0
             || bytes > MAX_FILE as u64
             || pages != rows.div_ceil(PAGE_ROWS)
             || (kind == Kind::Raw
                 && (rows == 0 || !source_blocks.is_empty() || source_sequence == 0))
             || source_blocks.iter().any(|source| *source >= id)
+            || v2 && classes.is_empty()
         {
             return Err(reader.bad("invalid block descriptor"));
         }
@@ -108,6 +142,7 @@ impl BlockRef {
             bytes,
             digest,
             source_blocks,
+            classes,
         })
     }
 }

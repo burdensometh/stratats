@@ -10,6 +10,8 @@ pub struct CoverageProof {
     pub block: BlockId,
     pub physical: Span,
     pub retained: Span,
+    /// Retention classes whose coverage this proof represents.
+    pub classes: Vec<String>,
     pub complete_tiles: u64,
     pub bucket_positions: u64,
     pub materialized_rows: usize,
@@ -68,6 +70,7 @@ pub struct StorageAudit {
     pub rollup: TierAudit,
     pub cover: Vec<CoverageProof>,
     pub reclaimable_artifacts: Vec<Artifact>,
+    pub frontiers: Vec<crate::manifest::ClassFrontier>,
     pub last_maintenance: Option<crate::retention::DurableMaintenance>,
 }
 
@@ -122,8 +125,16 @@ fn describe(
             Kind::Raw => raw.add(block)?,
             Kind::Rollup => {
                 rollup.add(block)?;
+                // Retain only the portion still inside every carried class's
+                // rollup TTL; the strictest rollup floor bounds the proof.
+                let strictest = block
+                    .classes
+                    .iter()
+                    .map(|class| view.state.rollup_floor_of(class))
+                    .min()
+                    .unwrap_or(view.state.rollup_floor);
                 let retained = Span {
-                    start: block.span.start.max(view.state.rollup_floor),
+                    start: block.span.start.max(strictest),
                     end: block.span.end,
                 };
                 let covered_ms = retained.end - retained.start;
@@ -131,6 +142,7 @@ fn describe(
                     block: block.id,
                     physical: block.span,
                     retained,
+                    classes: block.classes.clone(),
                     complete_tiles: (covered_ms / TILE_MS) as u64,
                     bucket_positions: (covered_ms / FRAME_MS) as u64,
                     materialized_rows: block.rows,
@@ -153,6 +165,7 @@ fn describe(
         rollup,
         cover,
         reclaimable_artifacts,
+        frontiers: view.state.classes.clone(),
         last_maintenance: view.maintenance.clone(),
     })
 }

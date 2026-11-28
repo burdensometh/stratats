@@ -153,6 +153,14 @@ pub fn inspect(result: &Inspect) {
     println!("view gen={} history={} raw_floor={} rollup_floor={} covered={} visible={} series={} head_rows={} replayed={} torn_tail={}",
         view.generation, view.history_start, view.raw_floor, view.rollup_floor, view.covered_sequence,
         result.visible_sequence, result.known_series, result.head_rows, result.replayed_batches, result.removed_torn_wal_tail);
+    for frontier in &view.classes {
+        println!(
+            "class name={} raw_floor={} rollup_floor={}",
+            if frontier.class.is_empty() { "default" } else { &frontier.class },
+            frontier.raw_floor,
+            frontier.rollup_floor,
+        );
+    }
     for block in &view.active {
         block_line(block);
     }
@@ -207,10 +215,18 @@ pub fn audit(audit: &StorageAudit) {
     }
     for proof in &audit.cover {
         println!(
-            "proof block={} physical=[{},{}) retained=[{},{}) tiles={} positions={} stored={} through={} sources={:?} checksum={:016x}",
-            proof.block, proof.physical.start, proof.physical.end, proof.retained.start,
+            "proof block={} classes={:?} physical=[{},{}) retained=[{},{}) tiles={} positions={} stored={} through={} sources={:?} checksum={:016x}",
+            proof.block, proof.classes, proof.physical.start, proof.physical.end, proof.retained.start,
             proof.retained.end, proof.complete_tiles, proof.bucket_positions, proof.materialized_rows,
             proof.input_sequence, proof.input_blocks, proof.checksum,
+        );
+    }
+    for frontier in &audit.frontiers {
+        println!(
+            "frontier class={} raw_floor={} rollup_floor={}",
+            if frontier.class.is_empty() { "default" } else { &frontier.class },
+            frontier.raw_floor,
+            frontier.rollup_floor,
         );
     }
     for item in &audit.reclaimable_artifacts {
@@ -238,9 +254,10 @@ fn durable_maintenance(record: &DurableMaintenance) {
 
 fn block_line(block: &BlockRef) {
     println!(
-        "block id={} tier={} start={} end={} rows={} pages={} bytes={} through={} sources={:?}",
+        "block id={} tier={} classes={:?} start={} end={} rows={} pages={} bytes={} through={} sources={:?}",
         block.id,
         block.kind.name(),
+        block.classes,
         block.span.start,
         block.span.end,
         block.rows,

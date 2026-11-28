@@ -15,6 +15,8 @@ pub(crate) fn merge_raw(
     view: &RetentionView,
     span: Span,
     series: Option<&BTreeSet<SeriesId>>,
+    classes: Option<&BTreeSet<String>>,
+    series_floor: Option<&BTreeMap<SeriesId, i64>>,
     cap: Option<usize>,
     evidence: &mut ReadEvidence,
 ) -> Result<BTreeMap<(SeriesId, i64), Sample>> {
@@ -22,10 +24,32 @@ pub(crate) fn merge_raw(
     if series.is_some_and(BTreeSet::is_empty) {
         return Ok(winners.rows);
     }
+    // A series only yields raw points at or above its own retention class's
+    // raw frontier. In a shared block this drops the rows of a class that has
+    // already rolled up while another class in the same block stays raw.
+    // Maintenance passes `None` because it must read the whole retiring span.
+    let live = |sample: &Sample| -> bool {
+        series_floor
+            .as_ref()
+            .and_then(|floors| floors.get(&sample.series))
+            .is_none_or(|floor| sample.time >= *floor)
+    };
+    // Only blocks carrying at least one queried series can hold a relevant
+    // row; the class set is not sufficient on its own because a shared block
+    // also carries other classes' rows. Blocks for unrelated series are still
+    // skipped, keeping cold reads focused on the requested retention classes.
     for block in view
         .active
         .iter()
         .filter(|block| block.kind == Kind::Raw && block.span.overlaps(span))
+        .filter(|block| {
+            classes.as_ref().is_none_or(|wanted| {
+                block
+                    .classes
+                    .iter()
+                    .any(|name| wanted.contains(name))
+            })
+        })
     {
         let read = files.open_cursor(block, span, series)?;
         evidence.blocks.push(block.id);
@@ -34,7 +58,9 @@ pub(crate) fn merge_raw(
         evidence.decoded_raw += block.rows;
         evidence.eligible_raw += read.rows.len();
         for sample in read.rows {
-            winners.offer(sample)?;
+            if live(&sample) {
+                winners.offer(sample)?;
+            }
         }
     }
 
@@ -42,13 +68,17 @@ pub(crate) fn merge_raw(
         for &id in ids {
             for sample in head.get_series(id, span) {
                 evidence.eligible_head += 1;
-                winners.offer(sample)?;
+                if live(&sample) {
+                    winners.offer(sample)?;
+                }
             }
         }
     } else {
         for sample in head.all().filter(|row| span.contains(row.time)) {
             evidence.eligible_head += 1;
-            winners.offer(sample)?;
+            if live(&sample) {
+                winners.offer(sample)?;
+            }
         }
     }
     evidence.winner_count = winners.rows.len();

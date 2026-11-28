@@ -109,6 +109,7 @@ impl Engine {
         clock: Arc<dyn Clock>,
         faults: Arc<dyn FaultInjector>,
     ) -> Result<Self> {
+        let mut config = config;
         config.validate()?;
         let store = Store::lock(path.as_ref(), true)?;
         store.ensure_empty()?;
@@ -146,7 +147,7 @@ impl Engine {
                     "WAL batch exceeded durable database limits",
                 ));
             }
-            apply_batch(&mut catalog, &mut head, batch, view.state.raw_floor);
+            apply_batch(&mut catalog, &mut head, batch, &view);
             Ok(())
         })?;
         store.validate_blocks(&view, &catalog, replay.last)?;
@@ -168,15 +169,16 @@ impl Engine {
             .sequence
             .checked_add(1)
             .ok_or(Error::Limit("batch sequence"))?;
-        let config = state.view.config;
-        let floor = state.view.state.raw_floor;
-        let batch = Batch::new(
-            sequence,
-            inputs,
-            &state.catalog,
-            floor,
-            (config.max_batch, config.max_series),
-        )?;
+        let limits = (state.view.config.max_batch, state.view.config.max_series);
+        let view_ref = state.view.clone();
+        // Each metric is bounded by its own class floor: extending a TTL can
+        // never reopen an interval another class (or the same class earlier)
+        // has already retired.
+        let floor = move |metric: &str| {
+            let class = view_ref.config.class_for_metric(metric);
+            view_ref.state.raw_floor_of(class)
+        };
+        let batch = Batch::new(sequence, inputs, &state.catalog, floor, limits)?;
         if let Err(error) = self.journal.append(&batch) {
             if matches!(error, Error::Io { .. }) {
                 state.poisoned = true;
@@ -193,8 +195,14 @@ impl Engine {
             samples: batch.samples.len(),
             new_series: batch.catalog.clone(),
         };
+        let view_clone = state.view.clone();
         let State { catalog, head, .. } = &mut *state;
-        apply_batch(Arc::make_mut(catalog), Arc::make_mut(head), batch, floor);
+        apply_batch(
+            Arc::make_mut(catalog),
+            Arc::make_mut(head),
+            batch,
+            &view_clone,
+        );
         state.sequence = sequence;
         Ok(receipt)
     }
@@ -234,7 +242,7 @@ impl Engine {
 
     pub fn publish_flush(&self, plan: FlushPlan) -> Result<FlushReceipt> {
         let frozen = plan.snapshot;
-        let floor = frozen.view.state.raw_floor;
+        let floor = frozen.view.state.global_write_floor();
         let rows: Vec<_> = frozen
             .head
             .all()
@@ -256,8 +264,16 @@ impl Engine {
         }
         let mut candidate = state.view.next()?;
         if !rows.is_empty() {
+            // A shared block lists every retention class its rows belong to;
+            // it can only be reclaimed once each of those classes retires it.
+            let mut classes: Vec<String> = rows
+                .iter()
+                .map(|sample| frozen.catalog.class_of(sample.series).to_owned())
+                .collect();
+            classes.sort_unstable();
+            classes.dedup();
             let id = self.allocate(&candidate)?;
-            let block = self.files.write_raw(id, &rows, sequence)?;
+            let block = self.files.write_raw(id, &rows, sequence, classes)?;
             self.hit(FaultPoint::AfterBlockSync)?;
             receipt.block = Some(id);
             receipt.rows = rows.len();
@@ -279,6 +295,24 @@ impl Engine {
         Ok(retention::plan_tick(snapshot, now_ms))
     }
 
+    /// Replace TTL policies without touching class topology, assignments or
+    /// durable frontiers. Extending a TTL changes only future maintenance
+    /// targets: a retired interval can never become writable again or appear
+    /// covered, because the published floors remain the source of truth.
+    pub fn update_policies(
+        &self,
+        default: crate::Policy,
+        named: Vec<crate::RetentionClass>,
+    ) -> Result<()> {
+        let mut state = self.available()?;
+        let mut candidate = state.view.next()?;
+        candidate
+            .config
+            .update_policies(default, named)?;
+        self.publish(&mut state, candidate)?;
+        Ok(())
+    }
+
     pub fn tick(&self) -> Result<MaintenanceReceipt> {
         self.apply_tick(self.plan_tick(self.clock.now_ms())?)
     }
@@ -288,60 +322,113 @@ impl Engine {
     }
 
     pub fn publish_tick(&self, prepared: PreparedMaintenance) -> Result<MaintenanceReceipt> {
-        let PreparedMaintenance { plan, result } = prepared;
+        let PreparedMaintenance {
+            plan,
+            result: _,
+            class_results,
+        } = prepared;
         let mut state = self.available()?;
         let decision = plan.decision.clone();
+        let class_decisions = plan.class_decisions.clone();
+        let source_sequence = decision.source_sequence;
+        let touched_retiring = |item: &retention::ClassDecision| {
+            item.retiring()
+                .is_some_and(|span| state.head.last_touch(span) > source_sequence)
+        };
         if !Arc::ptr_eq(&state.view, &plan.snapshot.view)
-            || plan
-                .retiring()
-                .is_some_and(|span| state.head.last_touch(span) > decision.source_sequence)
+            || class_decisions.iter().any(touched_retiring)
         {
             return Err(Error::StalePlan);
         }
-        let mut receipt = MaintenanceReceipt::base(decision.clone());
-        if decision.raw_before == decision.raw_after
-            && decision.rollup_before == decision.rollup_after
-        {
+        let mut receipt = MaintenanceReceipt::base(decision.clone(), class_decisions.clone());
+        let no_movement = class_decisions.iter().all(|item| {
+            item.raw_before == item.raw_after && item.rollup_before == item.rollup_after
+        });
+        if no_movement {
             state.last_maintenance = Some(decision);
             return Ok(receipt);
         }
 
         let mut candidate = state.view.next()?;
-        if let Some(rollup) = result {
-            let mut evidence = rollup.reads;
-            receipt.tiles = rollup.tiles;
-            receipt.pages = evidence.pages;
-            receipt.bytes = evidence.bytes;
-            evidence.blocks.sort_unstable();
-            evidence.blocks.dedup();
-            receipt.source_blocks = evidence.blocks;
-            if let Some(span) = plan.keeps_rollup() {
-                let kept: Vec<_> = rollup
-                    .rows
-                    .into_iter()
-                    .filter(|bucket| span.contains(bucket.start))
-                    .collect();
-                let id = self.allocate(&candidate)?;
-                let block = self.files.write_rollup(
-                    id,
-                    span,
-                    decision.source_sequence,
-                    receipt.source_blocks.clone(),
-                    &kept,
-                )?;
-                self.hit(FaultPoint::AfterBlockSync)?;
+        let mut all_sources = Vec::new();
+        let mut all_tiles = Vec::new();
+        for rollup in class_results {
+            let Some(class) = class_decisions
+                .iter()
+                .find(|item| item.class == rollup.class)
+                .cloned()
+            else {
+                continue;
+            };
+            all_tiles.extend(rollup.tiles.iter().cloned());
+            all_sources.extend(rollup.reads.blocks.iter().copied());
+            receipt.pages += rollup.reads.pages;
+            receipt.bytes += rollup.reads.bytes;
+
+            // A class with no declared series never holds data, so it needs no
+            // physical rollup block; its frontier still advances for ordering.
+            let has_series = state
+                .catalog
+                .series_in_class(&class.class)
+                .into_iter()
+                .next()
+                .is_some();
+            if !has_series {
+                continue;
+            }
+
+            // Keep the portion of the new cover that remains inside the
+            // class's rollup TTL; the rest has already expired.
+            let Some(keep) = class.keeps_rollup() else {
+                continue;
+            };
+            let kept: Vec<_> = rollup
+                .rows
+                .into_iter()
+                .filter(|bucket| keep.contains(bucket.start))
+                .collect();
+            let id = self.allocate(&candidate)?;
+            let block = self.files.write_rollup(
+                id,
+                keep,
+                decision.source_sequence,
+                rollup.candidates.clone(),
+                vec![class.class.clone()],
+                &kept,
+            )?;
+            self.hit(FaultPoint::AfterBlockSync)?;
+            if class.class == crate::config::DEFAULT_CLASS {
                 receipt.output_block = Some(id);
                 receipt.buckets = kept.len();
-                candidate.add_block(block);
             }
+            candidate.add_block(block);
         }
+        // Aggregate evidence across classes for the legacy receipt fields.
+        all_sources.sort_unstable();
+        all_sources.dedup();
+        receipt.source_blocks = all_sources;
+        all_tiles.sort_by(|left, right| {
+            left.class
+                .cmp(&right.class)
+                .then(left.time.start.cmp(&right.time.start))
+        });
+        receipt.tiles = all_tiles;
+
         let active = candidate
             .state
             .active
             .iter()
             .map(|block| block.id)
             .collect::<Vec<_>>();
-        candidate.advance(decision.raw_after, decision.rollup_after);
+        let frontiers: Vec<_> = class_decisions
+            .iter()
+            .map(|item| manifest::ClassFrontier {
+                class: item.class.clone(),
+                raw_floor: item.raw_after,
+                rollup_floor: item.rollup_after,
+            })
+            .collect();
+        candidate.advance(&frontiers);
         receipt.retired_blocks = active
             .into_iter()
             .filter(|id| candidate.retired.contains_key(id))
@@ -351,7 +438,10 @@ impl Engine {
             candidate.state.generation,
         ));
         self.publish(&mut state, candidate)?;
-        Arc::make_mut(&mut state.head).discard_before(decision.raw_after);
+        // Head rows below every class's raw frontier are gone from the raw
+        // tier; discard by the strictest frontier so shared data survives.
+        let strictest = state.view.state.global_raw_floor();
+        Arc::make_mut(&mut state.head).discard_before(strictest);
         state.last_maintenance = Some(decision);
         receipt.final_gen = state.view.state.generation;
         Ok(receipt)
@@ -556,11 +646,15 @@ impl State {
     }
 }
 
-fn apply_batch(catalog: &mut Catalog, head: &mut Head, batch: Batch, floor: i64) {
+fn apply_batch(catalog: &mut Catalog, head: &mut Head, batch: Batch, view: &manifest::View) {
     for series in batch.catalog {
-        catalog.install(series);
+        let class = view.config.class_for_metric(series.key.metric());
+        catalog.install_in(series, class);
     }
     for sample in batch.samples {
+        // Keep a head row only while its series's own class still exposes raw.
+        let class = catalog.class_of(sample.series);
+        let floor = view.state.raw_floor_of(class);
         if sample.time >= floor {
             head.insert(sample);
         }

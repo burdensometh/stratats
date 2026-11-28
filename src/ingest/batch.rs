@@ -81,18 +81,22 @@ impl Batch {
         sequence: u64,
         inputs: Vec<Input>,
         catalog: &Catalog,
-        floor: i64,
+        floor: impl Fn(&str) -> i64,
         limits: (usize, usize),
     ) -> Result<Self> {
         if inputs.is_empty() || inputs.len() > limits.0 {
             return Err(Error::Limit("batch samples"));
         }
+        // Each input is rejected against its own metric's retention class
+        // floor. Extending one class's TTL cannot lower another class's
+        // durable frontier, so a retired interval stays non-writable.
         for input in &inputs {
             sample_time(input.time)?;
-            if input.time < floor {
+            let bound = floor(input.series.metric());
+            if input.time < bound {
                 return Err(Error::TooLate {
                     time: input.time,
-                    floor,
+                    floor: bound,
                 });
             }
         }

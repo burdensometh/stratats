@@ -29,7 +29,13 @@ impl BlockFiles {
         }
     }
 
-    pub fn write_raw(&self, id: BlockId, rows: &[Sample], highest: u64) -> Result<BlockRef> {
+    pub fn write_raw(
+        &self,
+        id: BlockId,
+        rows: &[Sample],
+        highest: u64,
+        classes: Vec<String>,
+    ) -> Result<BlockRef> {
         let low = rows
             .iter()
             .map(|sample| sample.time)
@@ -51,6 +57,7 @@ impl BlockFiles {
             span,
             highest,
             Vec::new(),
+            classes,
             rows,
             |sample, page| sample.encode(page),
         )
@@ -62,6 +69,7 @@ impl BlockFiles {
         coverage: Span,
         through: u64,
         sources: Vec<BlockId>,
+        classes: Vec<String>,
         rows: &[Bucket],
     ) -> Result<BlockRef> {
         if !coverage.aligned(TILE_MS)
@@ -80,6 +88,7 @@ impl BlockFiles {
             coverage,
             through,
             sources,
+            classes,
             rows,
             |bucket, page| bucket.encode(page),
         )
@@ -194,11 +203,15 @@ impl BlockFiles {
         span: Span,
         source_sequence: u64,
         source_blocks: Vec<BlockId>,
+        classes: Vec<String>,
         rows: &[T],
         pack: impl Fn(&T, &mut Encode),
     ) -> Result<BlockRef> {
-        if rows.len() > MAX_RECORDS || source_blocks.len() > descriptor::MAX_BLOCKS {
-            return Err(Error::Limit("block rows or provenance"));
+        if rows.len() > MAX_RECORDS
+            || source_blocks.len() > descriptor::MAX_BLOCKS
+            || classes.is_empty()
+        {
+            return Err(Error::Limit("block rows, provenance or classes"));
         }
         let pages = rows.len().div_ceil(PAGE_ROWS);
         let mut out = Encode::default();
@@ -232,6 +245,7 @@ impl BlockFiles {
             bytes: sealed.bytes,
             digest: sealed.digest,
             source_blocks,
+            classes,
         })
     }
 

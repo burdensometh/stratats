@@ -7,7 +7,7 @@ mod view;
 
 pub use control::{Clock, FaultInjector, FaultPoint, NoFault, SystemClock};
 pub(crate) use store::Store;
-pub use view::RetentionView;
+pub use view::{ClassFrontier, RetentionView};
 pub(crate) use view::View;
 
 pub(crate) use artifacts::{classify as inventory_artifacts, sweep as sweep_artifact};
